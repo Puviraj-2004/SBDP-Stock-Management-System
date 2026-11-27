@@ -33,7 +33,7 @@ export default async function ProductsPage({
           ]
         }
       : undefined;
-  const [products, totalProducts, suppliers, salesReps] = await Promise.all([
+  const [products, totalProducts, suppliers] = await Promise.all([
     prisma.product.findMany({
       where,
       include: { supplier: true, rep: true, _count: { select: { invoiceItems: true } } },
@@ -41,11 +41,7 @@ export default async function ProductsPage({
       ...getPagination(page)
     }) as Promise<ProductListRow[]>,
     prisma.product.count({ where }),
-    prisma.supplier.findMany({ orderBy: { name: "asc" } }),
-    prisma.salesRep.findMany({
-      select: { id: true, name: true, supplierId: true },
-      orderBy: { name: "asc" }
-    })
+    prisma.supplier.findMany({ orderBy: { name: "asc" } })
   ]);
   const stockByProductId = await getCompanyStockByProductIds(products.map((product) => product.id));
   const productRows = products.map((product) => ({
@@ -62,7 +58,6 @@ export default async function ProductsPage({
           <div className="flex flex-wrap gap-2">
             <ProductCreateDialog
               suppliers={suppliers.map((supplier) => ({ id: supplier.id, name: supplier.name }))}
-              salesReps={salesReps}
             />
           </div>
         }

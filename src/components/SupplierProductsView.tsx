@@ -1,12 +1,11 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
-import { Banknote, Boxes, Package, Search, UserCheck, Users, X } from "lucide-react";
+import { Banknote, Boxes, Package, Search, UserCheck, Users, Warehouse, X } from "lucide-react";
 import { SalesRepDialog } from "@/components/SalesRepDialog";
-import { Input, Panel, Select, Table } from "@/components/ui";
+import { Input, Panel, Table } from "@/components/ui";
 import { money } from "@/lib/dates";
-import { updateProductRepInlineAction } from "@/lib/actions";
 
 type SalesRepInfo = {
   id: string;
@@ -29,6 +28,7 @@ type ProductRowItem = {
   totalCostValue: number;
   repId: string | null;
   rep: { id: string; name: string } | null;
+  repStocks?: { repId: string; allocatedQuantity: number }[];
   supplierId: string;
 };
 
@@ -49,45 +49,64 @@ export function SupplierProductsView({
 }) {
   const [selectedRepFilter, setSelectedRepFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
-  const [isPending, startTransition] = useTransition();
-
-  // Handle inline Rep change for a product
-  const handleInlineRepChange = (productId: string, newRepId: string) => {
-    startTransition(async () => {
-      await updateProductRepInlineAction(productId, newRepId || null);
-    });
-  };
 
   // Filter products by selected rep and search term
   const filteredProducts = useMemo(() => {
-    return products.filter((p) => {
-      // Rep filter
-      if (selectedRepFilter === "unassigned") {
-        if (p.repId) return false;
-      } else if (selectedRepFilter !== "all") {
-        if (p.repId !== selectedRepFilter) return false;
-      }
+    return products
+      .map((p) => {
+        const totalAllocatedToReps =
+          p.repStocks?.reduce((sum, rs) => sum + rs.allocatedQuantity, 0) ?? 0;
+        const unassignedWarehouseStock = Math.max(0, p.stock - totalAllocatedToReps);
 
-      // Search filter
-      if (!search.trim()) return true;
-      const q = search.toLowerCase().trim();
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.measurement.toLowerCase().includes(q) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-        (p.itemCode && p.itemCode.toLowerCase().includes(q)) ||
-        (p.rep && p.rep.name.toLowerCase().includes(q))
-      );
-    });
+        let displayStock = p.stock;
+        let isMatchedToFilter = false;
+
+        if (selectedRepFilter === "all") {
+          displayStock = p.stock;
+          isMatchedToFilter = true;
+        } else if (selectedRepFilter === "unassigned") {
+          displayStock = unassignedWarehouseStock;
+          isMatchedToFilter = displayStock > 0;
+        } else {
+          // Specific rep selected
+          const allocation = p.repStocks?.find((rs) => rs.repId === selectedRepFilter);
+          displayStock = allocation?.allocatedQuantity ?? 0;
+          isMatchedToFilter = displayStock > 0;
+        }
+
+        const displayCostValue = p.costPrice !== null ? displayStock * p.costPrice : 0;
+
+        return {
+          ...p,
+          displayStock,
+          displayCostValue,
+          unassignedWarehouseStock,
+          totalAllocatedToReps,
+          isMatchedToFilter
+        };
+      })
+      .filter((p) => {
+        if (!p.isMatchedToFilter) return false;
+
+        // Search filter
+        if (!search.trim()) return true;
+        const q = search.toLowerCase().trim();
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.measurement.toLowerCase().includes(q) ||
+          (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+          (p.itemCode && p.itemCode.toLowerCase().includes(q))
+        );
+      });
   }, [products, selectedRepFilter, search]);
 
   // Aggregate stats based on the active filtered view
   const activeStockUnits = useMemo(
-    () => filteredProducts.reduce((sum, p) => sum + p.stock, 0),
+    () => filteredProducts.reduce((sum, p) => sum + p.displayStock, 0),
     [filteredProducts]
   );
   const activeStockCostValue = useMemo(
-    () => filteredProducts.reduce((sum, p) => sum + p.totalCostValue, 0),
+    () => filteredProducts.reduce((sum, p) => sum + p.displayCostValue, 0),
     [filteredProducts]
   );
 
@@ -101,16 +120,29 @@ export function SupplierProductsView({
     [products]
   );
 
+  // Total allocated across all reps for all products
+  const totalAllocatedAllUnits = useMemo(() => {
+    return products.reduce((sum, p) => {
+      const allocated = p.repStocks?.reduce((s, rs) => s + rs.allocatedQuantity, 0) ?? 0;
+      return sum + allocated;
+    }, 0);
+  }, [products]);
+
+  // Total unassigned warehouse balance
+  const totalUnassignedUnits = Math.max(0, totalAllUnits - totalAllocatedAllUnits);
+
+  // Number of products with unassigned stock
+  const unassignedProductsCount = useMemo(() => {
+    return products.filter((p) => {
+      const allocated = p.repStocks?.reduce((sum, rs) => sum + rs.allocatedQuantity, 0) ?? 0;
+      return p.stock - allocated > 0;
+    }).length;
+  }, [products]);
+
   // Selected Rep details if a specific rep is selected
   const activeRep = useMemo(
     () => salesReps.find((r) => r.id === selectedRepFilter),
     [salesReps, selectedRepFilter]
-  );
-
-  // Unassigned count
-  const unassignedCount = useMemo(
-    () => products.filter((p) => !p.repId).length,
-    [products]
   );
 
   return (
@@ -123,27 +155,28 @@ export function SupplierProductsView({
             <div>
               <h2 className="text-sm font-medium text-muted">
                 {selectedRepFilter === "all"
-                  ? "Total Stock in Hand"
+                  ? "Total Warehouse Stock"
                   : selectedRepFilter === "unassigned"
                   ? "Unassigned Stock in Hand"
-                  : `${activeRep?.name ?? "Rep"} Stock in Hand`}
+                  : `${activeRep?.name ?? "Rep"} Allocated Stock`}
               </h2>
               <div className="mt-2 text-2xl font-semibold tabular text-ink">
                 {activeStockUnits.toLocaleString()} units
               </div>
               <div className="mt-1 text-xs text-muted">
                 {selectedRepFilter === "all" ? (
-                  <>Across {products.length} registered products</>
-                ) : (
                   <>
-                    {filteredProducts.length} products (out of{" "}
-                    {totalAllUnits.toLocaleString()} total units)
+                    Allocated: {totalAllocatedAllUnits.toLocaleString()} | Unassigned: {totalUnassignedUnits.toLocaleString()}
                   </>
+                ) : selectedRepFilter === "unassigned" ? (
+                  <>Across {filteredProducts.length} products (out of {totalAllUnits.toLocaleString()} total)</>
+                ) : (
+                  <>Allocated quota for {activeRep?.name} (out of {totalAllUnits.toLocaleString()} total)</>
                 )}
               </div>
             </div>
             <div className="flex h-9 w-9 items-center justify-center rounded-md bg-[#eeebe4] text-accent">
-              <Boxes size={18} />
+              {selectedRepFilter === "unassigned" ? <Warehouse size={18} /> : <Boxes size={18} />}
             </div>
           </div>
         </Panel>
@@ -164,9 +197,9 @@ export function SupplierProductsView({
               </div>
               <div className="mt-1 text-xs text-muted">
                 {selectedRepFilter === "all" ? (
-                  <>Total supplier purchase value in stock</>
+                  <>Total supplier purchase value in warehouse</>
                 ) : (
-                  <>Purchase value for this selection</>
+                  <>Purchase cost value for this view</>
                 )}
               </div>
             </div>
@@ -184,13 +217,6 @@ export function SupplierProductsView({
                 <h2 className="text-sm font-medium text-muted">Sales Reps</h2>
                 <SalesRepDialog
                   suppliers={[{ id: supplier.id, name: supplier.name }]}
-                  products={products.map((p) => ({
-                    id: p.id,
-                    name: p.name,
-                    measurement: p.measurement,
-                    supplierId: p.supplierId,
-                    repId: p.repId
-                  }))}
                   defaultSupplierId={supplier.id}
                   trigger={
                     <button
@@ -222,7 +248,7 @@ export function SupplierProductsView({
 
       {/* Filter and Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-white p-3 shadow-sm">
-        {/* Left: Rep Filter Tabs / Dropdown */}
+        {/* Left: Rep Filter Tabs */}
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-muted">Filter by Rep:</span>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -239,7 +265,9 @@ export function SupplierProductsView({
             </button>
 
             {salesReps.map((rep) => {
-              const repProductCount = products.filter((p) => p.repId === rep.id).length;
+              const repProductCount = products.filter((p) =>
+                p.repStocks?.some((rs) => rs.repId === rep.id && rs.allocatedQuantity > 0)
+              ).length;
               const isSelected = selectedRepFilter === rep.id;
               return (
                 <button
@@ -265,17 +293,18 @@ export function SupplierProductsView({
               );
             })}
 
-            {unassignedCount > 0 ? (
+            {unassignedProductsCount > 0 ? (
               <button
                 type="button"
                 onClick={() => setSelectedRepFilter("unassigned")}
-                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
                   selectedRepFilter === "unassigned"
                     ? "bg-amber-700 text-white shadow-sm"
                     : "border border-dashed border-amber-300 bg-amber-50/50 text-amber-900 hover:bg-amber-100/50"
                 }`}
               >
-                Unassigned ({unassignedCount})
+                <Boxes size={13} />
+                <span>Unassigned Stock ({unassignedProductsCount})</span>
               </button>
             ) : null}
           </div>
@@ -287,7 +316,7 @@ export function SupplierProductsView({
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search products, barcode, rep..."
+            placeholder="Search products, barcode, measurement..."
             className="h-9 pl-8 text-xs"
           />
           {search ? (
@@ -308,8 +337,8 @@ export function SupplierProductsView({
           <div className="flex items-center gap-2">
             <UserCheck size={16} className="text-emerald-700" />
             <span>
-              Showing products managed by <strong>{activeRep.name}</strong>
-              {activeRep.phone ? ` (${activeRep.phone})` : ""} — Total:{" "}
+              Showing products allocated to <strong>{activeRep.name}</strong>
+              {activeRep.phone ? ` (${activeRep.phone})` : ""} — Allocated:{" "}
               <strong>{activeStockUnits.toLocaleString()} units</strong> (
               <strong>{money(activeStockCostValue)}</strong>)
             </span>
@@ -324,11 +353,32 @@ export function SupplierProductsView({
         </div>
       ) : null}
 
-      {/* Products Table with REP column */}
+      {/* Unassigned Breakdown Alert Banner */}
+      {selectedRepFilter === "unassigned" ? (
+        <div className="flex items-center justify-between rounded-md border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+          <div className="flex items-center gap-2">
+            <Boxes size={16} className="text-amber-700" />
+            <span>
+              Showing <strong>unassigned stock</strong> (not allocated to any sales rep) — Total:{" "}
+              <strong>{activeStockUnits.toLocaleString()} units</strong> (
+              <strong>{money(activeStockCostValue)}</strong>)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedRepFilter("all")}
+            className="text-xs font-semibold text-amber-800 underline hover:text-amber-950"
+          >
+            Show All
+          </button>
+        </div>
+      ) : null}
+
+      {/* Products Table with REP Allocations column */}
       <Table
         headers={[
           "Product",
-          "Rep",
+          "Rep Allocations",
           "Measurement",
           "Barcode",
           "Cost price",
@@ -345,58 +395,68 @@ export function SupplierProductsView({
             </td>
           </tr>
         ) : (
-          filteredProducts.map((product) => (
-            <tr key={product.id} className="hover:bg-slate-50/50">
-              <td className="px-3 py-2 font-medium">
-                <Link
-                  href={`/products/${product.id}`}
-                  className="text-ink hover:underline hover:text-accent"
-                >
-                  {product.name}
-                </Link>
-              </td>
+          filteredProducts.map((product) => {
+            const activeAllocations = product.repStocks?.filter((rs) => rs.allocatedQuantity > 0) ?? [];
+            const remainingWarehouse = product.unassignedWarehouseStock;
 
-              {/* REP COLUMN */}
-              <td className="px-3 py-2">
-                {salesReps.length === 0 ? (
-                  <span className="text-xs text-muted">-</span>
-                ) : (
-                  <select
-                    value={product.repId ?? ""}
-                    onChange={(e) => handleInlineRepChange(product.id, e.target.value)}
-                    disabled={isPending}
-                    className={`h-7 rounded border text-xs transition px-1.5 py-0.5 focus:outline-none focus:ring-1 focus:ring-emerald-500 ${
-                      product.rep
-                        ? "border-emerald-300 bg-emerald-50 text-emerald-900 font-medium"
-                        : "border-dashed border-slate-300 bg-white text-muted"
-                    }`}
-                    title="Click to assign or change sales rep"
+            return (
+              <tr key={product.id} className="hover:bg-slate-50/50">
+                <td className="px-3 py-2 font-medium">
+                  <Link
+                    href={`/products/${product.id}`}
+                    className="text-ink hover:underline hover:text-accent"
                   >
-                    <option value="">-- No Rep --</option>
-                    {salesReps.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </td>
+                    {product.name}
+                  </Link>
+                </td>
 
-              <td className="px-3 py-2">{product.measurement}</td>
-              <td className="px-3 py-2 tabular">{product.barcode ?? "-"}</td>
-              <td className="px-3 py-2 tabular">
-                {product.costPrice !== null ? money(product.costPrice) : "-"}
-              </td>
-              <td className="px-3 py-2 tabular">{money(product.sellingPrice)}</td>
-              <td className="px-3 py-2 tabular">
-                {product.mrp ? money(product.mrp) : "-"}
-              </td>
-              <td className="px-3 py-2 tabular font-semibold">{product.stock}</td>
-              <td className="px-3 py-2 tabular font-semibold text-accent">
-                {money(product.totalCostValue)}
-              </td>
-            </tr>
-          ))
+                {/* REP ALLOCATIONS COLUMN */}
+                <td className="px-3 py-2">
+                  {selectedRepFilter === "all" ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeAllocations.length > 0 ? (
+                        activeAllocations.map((rs) => {
+                          const rName = salesReps.find((r) => r.id === rs.repId)?.name ?? "Rep";
+                          return (
+                            <span
+                              key={rs.repId}
+                              className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 border border-emerald-200"
+                            >
+                              {rName}: {rs.allocatedQuantity.toLocaleString()}
+                            </span>
+                          );
+                        })
+                      ) : (
+                        <span className="text-xs text-muted">-</span>
+                      )}
+                    </div>
+                  ) : selectedRepFilter === "unassigned" ? (
+                    <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900 border border-amber-200">
+                      Unassigned Stock: {product.displayStock.toLocaleString()}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800 border border-emerald-200">
+                      {activeRep?.name}: {product.displayStock.toLocaleString()} units
+                    </span>
+                  )}
+                </td>
+
+                <td className="px-3 py-2">{product.measurement}</td>
+                <td className="px-3 py-2 tabular">{product.barcode ?? "-"}</td>
+                <td className="px-3 py-2 tabular">
+                  {product.costPrice !== null ? money(product.costPrice) : "-"}
+                </td>
+                <td className="px-3 py-2 tabular">{money(product.sellingPrice)}</td>
+                <td className="px-3 py-2 tabular">
+                  {product.mrp ? money(product.mrp) : "-"}
+                </td>
+                <td className="px-3 py-2 tabular font-semibold">{product.displayStock.toLocaleString()}</td>
+                <td className="px-3 py-2 tabular font-semibold text-accent">
+                  {money(product.displayCostValue)}
+                </td>
+              </tr>
+            );
+          })
         )}
       </Table>
     </div>

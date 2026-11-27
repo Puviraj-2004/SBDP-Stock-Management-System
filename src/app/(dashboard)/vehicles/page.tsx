@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Edit, Trash2 } from "lucide-react";
+import { Edit, Trash2, UserCheck } from "lucide-react";
 import { ConfirmSubmitButton } from "@/components/ConfirmSubmitButton";
 import { VehicleCreateDialog } from "@/components/VehicleCreateDialog";
 import { PageHeader, Table } from "@/components/ui";
@@ -7,24 +7,44 @@ import { deleteVehicleAction } from "@/lib/actions";
 import { prisma } from "@/lib/db";
 
 export default async function VehiclesPage() {
-  const vehicles = await prisma.vehicle.findMany({
-    include: { _count: { select: { loads: true, returns: true, invoices: true, ledgerEntries: true } } },
-    orderBy: { nameOrNumber: "asc" }
-  });
+  const [vehicles, salesReps] = await Promise.all([
+    prisma.vehicle.findMany({
+      include: {
+        rep: { select: { id: true, name: true, supplier: { select: { name: true } } } },
+        _count: { select: { loads: true, returns: true, invoices: true, ledgerEntries: true } }
+      },
+      orderBy: { nameOrNumber: "asc" }
+    }),
+    prisma.salesRep.findMany({
+      include: { supplier: { select: { name: true } } },
+      orderBy: { name: "asc" }
+    })
+  ]);
+
   return (
     <>
       <PageHeader
         title="Vehicles"
-        description="Vehicles can hold stock loaded from the warehouse."
-        action={<VehicleCreateDialog />}
+        description="Vehicles hold stock loaded from the warehouse and carry out sales trips."
+        action={<VehicleCreateDialog salesReps={salesReps} />}
       />
       <div className="grid gap-5">
-        <Table headers={["Vehicle", "Loads", "Returns", "Invoices", "Actions"]}>
+        <Table headers={["Vehicle", "Assigned Sales Rep", "Loads", "Returns", "Invoices", "Actions"]}>
           {vehicles.map((vehicle) => {
             const usageCount = vehicle._count.loads + vehicle._count.returns + vehicle._count.invoices + vehicle._count.ledgerEntries;
             return (
             <tr key={vehicle.id}>
               <td className="px-3 py-2 font-medium">{vehicle.nameOrNumber}</td>
+              <td className="px-3 py-2">
+                {vehicle.rep ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 border border-emerald-200">
+                    <UserCheck size={13} />
+                    {vehicle.rep.name}
+                  </span>
+                ) : (
+                  <span className="text-xs text-muted">-</span>
+                )}
+              </td>
               <td className="px-3 py-2 tabular">{vehicle._count.loads}</td>
               <td className="px-3 py-2 tabular">{vehicle._count.returns}</td>
               <td className="px-3 py-2 tabular">{vehicle._count.invoices}</td>

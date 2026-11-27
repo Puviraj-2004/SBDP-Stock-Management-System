@@ -13,11 +13,24 @@ export default async function VehicleStockPage({
 }) {
   const [{ vehicleId }, vehicles] = await Promise.all([
     searchParams,
-    prisma.vehicle.findMany({ orderBy: { nameOrNumber: "asc" } })
+    prisma.vehicle.findMany({
+      include: {
+        rep: {
+          select: {
+            id: true,
+            name: true,
+            supplier: { select: { name: true } }
+          }
+        }
+      },
+      orderBy: { nameOrNumber: "asc" }
+    })
   ]);
   const selectedVehicleId = vehicleId || vehicles[0]?.id || "";
   const selectedVehicle = vehicles.find((vehicle) => vehicle.id === selectedVehicleId);
-  const [rows, batches, recentLoads, recentReturns] = await Promise.all([
+  const repId = selectedVehicle?.repId;
+
+  const [rows, batches, recentLoads, recentReturns, repAllocations] = await Promise.all([
     selectedVehicleId ? getVehicleStockRows(selectedVehicleId, allPostedMovementsDate) : [],
     prisma.productBatch.findMany({
       include: { product: { include: { supplier: true } } },
@@ -48,10 +61,43 @@ export default async function VehicleStockPage({
           orderBy: [{ returnDate: "desc" }, { createdAt: "desc" }],
           take: 8
         })
+      : [],
+    repId
+      ? prisma.repProductStock.findMany({
+          where: { repId },
+          select: { productId: true, allocatedQuantity: true }
+        })
       : []
   ]);
+
   const warehouseBalances = await getWarehouseBalancesByBatchIds(batches.map((batch) => batch.id), allPostedMovementsDate);
-  const availableBatches = batches.filter((batch) => (warehouseBalances.get(batch.id) ?? 0) > 0);
+
+  // Calculate current vehicle stock per product
+  const vehicleProductBalanceMap = new Map<string, number>();
+  for (const row of rows) {
+    vehicleProductBalanceMap.set(
+      row.productId,
+      (vehicleProductBalanceMap.get(row.productId) ?? 0) + row.balance
+    );
+  }
+
+  const repAllocationMap = new Map(repAllocations.map((a) => [a.productId, a.allocatedQuantity]));
+
+  // If vehicle has an assigned sales rep, filter to only the products allocated to that rep
+  const availableBatches = batches.filter((batch) => {
+    const warehouseQty = warehouseBalances.get(batch.id) ?? 0;
+    if (warehouseQty <= 0) return false;
+
+    if (repId) {
+      if (!repAllocationMap.has(batch.productId)) return false;
+      const allocated = repAllocationMap.get(batch.productId) ?? 0;
+      const alreadyInVehicle = vehicleProductBalanceMap.get(batch.productId) ?? 0;
+      const remainingQuota = Math.max(0, allocated - alreadyInVehicle);
+      return remainingQuota > 0;
+    }
+
+    return true;
+  });
 
   return (
     <>
@@ -63,6 +109,7 @@ export default async function VehicleStockPage({
         vehicles={vehicles}
         selectedVehicleId={selectedVehicleId}
         selectedVehicleName={selectedVehicle?.nameOrNumber ?? ""}
+        assignedRepName={selectedVehicle?.rep?.name ?? null}
         today={toDateInputValue(startOfToday())}
         stockRows={rows.map((row) => ({
           batchId: row.batchId,
@@ -74,16 +121,26 @@ export default async function VehicleStockPage({
           expiryLabel: displayDate(row.expiryDate),
           balance: row.balance
         }))}
-        loadBatches={availableBatches.map((batch) => ({
-          id: batch.id,
-          productName: batch.product.name,
-          measurement: batch.product.measurement,
-          supplierName: batch.product.supplier.name,
-          barcode: batch.product.barcode,
-          itemCode: batch.product.itemCode,
-          expiryLabel: displayDate(batch.expiryDate),
-          warehouseBalance: warehouseBalances.get(batch.id) ?? 0
-        }))}
+        loadBatches={availableBatches.map((batch) => {
+          const warehouseQty = warehouseBalances.get(batch.id) ?? 0;
+          const allocated = repAllocationMap.get(batch.productId);
+          const alreadyInVehicle = vehicleProductBalanceMap.get(batch.productId) ?? 0;
+          const repRemaining = allocated !== undefined ? Math.max(0, allocated - alreadyInVehicle) : undefined;
+
+          return {
+            id: batch.id,
+            productId: batch.productId,
+            productName: batch.product.name,
+            measurement: batch.product.measurement,
+            supplierName: batch.product.supplier.name,
+            barcode: batch.product.barcode,
+            itemCode: batch.product.itemCode,
+            expiryLabel: displayDate(batch.expiryDate),
+            warehouseBalance: warehouseQty,
+            repQuota: allocated,
+            repRemaining
+          };
+        })}
         recentLoads={recentLoads.map((load) => ({
           id: load.id,
           dateLabel: displayDate(load.loadDate),

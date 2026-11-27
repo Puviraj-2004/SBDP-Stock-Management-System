@@ -3,10 +3,16 @@
 import { useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { Button, Field, Input } from "@/components/ui";
+import { Button, Field, Input, Select } from "@/components/ui";
 import { createVehicleAction } from "@/lib/actions";
 
-export function VehicleCreateDialog() {
+type SalesRepOption = {
+  id: string;
+  name: string;
+  supplier?: { name: string };
+};
+
+export function VehicleCreateDialog({ salesReps = [] }: { salesReps?: SalesRepOption[] }) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   const [open, setOpen] = useState(false);
@@ -47,6 +53,16 @@ export function VehicleCreateDialog() {
             </div>
             <form ref={formRef} action={handleSubmit} className="grid gap-3">
               <Field label="Name or number"><Input name="nameOrNumber" required autoFocus /></Field>
+              <Field label="Assigned Sales Rep (Optional)">
+                <Select name="repId" defaultValue="">
+                  <option value="">-- No Rep Assigned --</option>
+                  {salesReps.map((rep) => (
+                    <option key={rep.id} value={rep.id}>
+                      {rep.name} {rep.supplier ? `(${rep.supplier.name})` : ""}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
               {error ? <div className="rounded-md bg-red-50 p-3 text-sm text-red-700">{error}</div> : null}
               <div className="flex justify-end gap-2">
                 <Button type="button" variant="secondary" onClick={() => setOpen(false)} disabled={saving}>Cancel</Button>

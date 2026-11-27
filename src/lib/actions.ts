@@ -8,6 +8,7 @@ import { login, logout } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { refreshInvoicePaidStatus, getInvoicePaidAmount, paymentCountsTowardBalance } from "@/lib/balance";
 import { dateInputToDate, displayDate, startOfToday } from "@/lib/dates";
+import { getCompanyStockByProductIds, getVehicleStockRows } from "@/lib/stockLedger";
 import {
   batchSchema,
   invoiceSchema,
@@ -605,6 +606,104 @@ export async function updateProductRepInlineAction(productId: string, repId: str
   return { ok: true };
 }
 
+export async function allocateRepProductStockAction(formData: FormData) {
+  const repId = String(formData.get("repId") ?? "");
+  const productId = String(formData.get("productId") ?? "");
+  const quantity = Math.max(0, parseInt(String(formData.get("quantity") ?? "0"), 10));
+
+  if (!repId || !productId) throw new Error("Rep ID and Product ID are required");
+
+  const [rep, product] = await Promise.all([
+    prisma.salesRep.findUnique({ where: { id: repId }, select: { id: true, supplierId: true } }),
+    prisma.product.findUnique({ where: { id: productId }, select: { id: true, supplierId: true } })
+  ]);
+
+  if (!rep || !product) throw new Error("Rep or Product not found");
+  if (rep.supplierId !== product.supplierId) {
+    throw new Error("This product does not belong to the sales rep's supplier");
+  }
+
+  if (quantity === 0) {
+    // If quantity is 0, remove allocation
+    await prisma.repProductStock.deleteMany({
+      where: { repId, productId }
+    });
+  } else {
+    // Check total warehouse stock and allocations of other reps
+    const [stockMap, otherAllocations] = await Promise.all([
+      getCompanyStockByProductIds([productId]),
+      prisma.repProductStock.findMany({
+        where: {
+          productId,
+          repId: { not: repId }
+        },
+        select: { allocatedQuantity: true }
+      })
+    ]);
+
+    const totalStock = stockMap.get(productId) ?? 0;
+    const otherAllocated = otherAllocations.reduce((sum, a) => sum + a.allocatedQuantity, 0);
+    const maxAvailable = Math.max(0, totalStock - otherAllocated);
+
+    if (quantity > maxAvailable) {
+      throw new Error(
+        `Cannot allocate ${quantity} units. Only ${maxAvailable} units are available in warehouse (Total: ${totalStock}, Already allocated to other reps: ${otherAllocated}).`
+      );
+    }
+
+    // Upsert allocation
+    await prisma.repProductStock.upsert({
+      where: {
+        repId_productId: { repId, productId }
+      },
+      create: {
+        repId,
+        productId,
+        allocatedQuantity: quantity
+      },
+      update: {
+        allocatedQuantity: quantity
+      }
+    });
+
+    // Also link the repId on product if it's currently null
+    await prisma.product.update({
+      where: { id: productId },
+      data: { repId }
+    });
+  }
+
+  revalidatePath("/sales-reps");
+  revalidatePath("/suppliers");
+  revalidatePath(`/suppliers/${rep.supplierId}`);
+  revalidatePath("/products");
+  return { ok: true };
+}
+
+export async function deleteRepProductStockAction(formData: FormData) {
+  const repId = String(formData.get("repId") ?? "");
+  const productId = String(formData.get("productId") ?? "");
+
+  if (!repId || !productId) throw new Error("Rep ID and Product ID are required");
+
+  const rep = await prisma.salesRep.findUnique({
+    where: { id: repId },
+    select: { supplierId: true }
+  });
+
+  await prisma.repProductStock.deleteMany({
+    where: { repId, productId }
+  });
+
+  revalidatePath("/sales-reps");
+  revalidatePath("/suppliers");
+  if (rep) {
+    revalidatePath(`/suppliers/${rep.supplierId}`);
+  }
+  revalidatePath("/products");
+  return { ok: true };
+}
+
 export async function createVehicleAction(formData: FormData) {
   const data = vehicleSchema.parse(Object.fromEntries(formData));
   await prisma.vehicle.create({ data });
@@ -821,6 +920,39 @@ export async function createVehicleLoadFormAction(_previousState: ActionState, f
       const warehouseBalance = await getSafeWarehouseAvailableFromDate(tx, data.batchId, loadDate);
       if (data.quantityLoaded > warehouseBalance) {
         throw new Error(`Only ${warehouseBalance} units are available in warehouse for ${batch.product.name}. Reduce the quantity and try again.`);
+      }
+
+      // If vehicle has an assigned sales rep, validate their allocated stock quota
+      const vehicle = await tx.vehicle.findUnique({
+        where: { id: data.vehicleId },
+        include: { rep: true }
+      });
+
+      if (vehicle?.repId) {
+        const allocation = await tx.repProductStock.findUnique({
+          where: {
+            repId_productId: {
+              repId: vehicle.repId,
+              productId: batch.productId
+            }
+          }
+        });
+
+        if (!allocation || allocation.allocatedQuantity <= 0) {
+          throw new Error(`Product "${batch.product.name}" is not allocated to sales rep ${vehicle.rep?.name ?? ""}.`);
+        }
+
+        const vehicleStockRows = await getVehicleStockRows(data.vehicleId, new Date(Date.UTC(9999, 11, 31)), tx);
+        const currentInVehicle = vehicleStockRows
+          .filter((r) => r.productId === batch.productId)
+          .reduce((sum, r) => sum + r.balance, 0);
+
+        const remainingQuota = Math.max(0, allocation.allocatedQuantity - currentInVehicle);
+        if (data.quantityLoaded > remainingQuota) {
+          throw new Error(
+            `Cannot load ${data.quantityLoaded} units. Only ${remainingQuota} units remain of ${vehicle.rep?.name}'s allocated quota (${allocation.allocatedQuantity} total allocated, ${currentInVehicle} already loaded in vehicle).`
+          );
+        }
       }
 
       const createdLoad = await tx.vehicleLoad.create({

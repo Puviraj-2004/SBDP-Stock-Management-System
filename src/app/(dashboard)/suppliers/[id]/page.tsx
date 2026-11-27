@@ -19,6 +19,9 @@ export default async function SupplierDetailPage({ params }: { params: Promise<{
           rep: {
             select: { id: true, name: true }
           },
+          repStocks: {
+            select: { repId: true, allocatedQuantity: true }
+          },
           batches: {
             orderBy: [{ receivedDate: "desc" }, { createdAt: "desc" }]
           }
@@ -50,6 +53,7 @@ export default async function SupplierDetailPage({ params }: { params: Promise<{
       totalCostValue,
       repId: product.repId,
       rep: product.rep,
+      repStocks: product.repStocks,
       supplierId: product.supplierId
     };
   });

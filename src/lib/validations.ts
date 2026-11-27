@@ -43,7 +43,8 @@ export const salesRepSchema = z.object({
 });
 
 export const vehicleSchema = z.object({
-  nameOrNumber: z.string().trim().min(1)
+  nameOrNumber: z.string().trim().min(1),
+  repId: optionalText
 });
 
 export const shopSchema = z.object({

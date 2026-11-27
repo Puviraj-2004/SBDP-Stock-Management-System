@@ -12,7 +12,10 @@ export default async function NewInvoicePage({
   const [{ vehicleId, type, shopId, invoiceDate }, shops, vehicles] = await Promise.all([
     searchParams,
     prisma.shop.findMany({ orderBy: { name: "asc" } }),
-    prisma.vehicle.findMany({ orderBy: { nameOrNumber: "asc" } })
+    prisma.vehicle.findMany({
+      include: { rep: { select: { name: true } } },
+      orderBy: { nameOrNumber: "asc" }
+    })
   ]);
   const selectedVehicleId = vehicleId || vehicles[0]?.id || "";
   const selectedVehicle = vehicles.find((vehicle) => vehicle.id === selectedVehicleId);
@@ -27,6 +30,10 @@ export default async function NewInvoicePage({
     priceLabel: money(sellingPrice)
   }));
 
+  const vehicleDisplayName = selectedVehicle
+    ? `${selectedVehicle.nameOrNumber}${selectedVehicle.rep ? ` (${selectedVehicle.rep.name})` : ""}`
+    : "";
+
   return (
     <>
       <PageHeader
@@ -37,8 +44,11 @@ export default async function NewInvoicePage({
         <InvoiceCreateSwitcher
           defaultType={defaultType}
           vehicleId={selectedVehicle?.id ?? ""}
-          vehicleName={selectedVehicle?.nameOrNumber ?? ""}
-          vehicles={vehicles.map((vehicle) => ({ id: vehicle.id, nameOrNumber: vehicle.nameOrNumber }))}
+          vehicleName={vehicleDisplayName}
+          vehicles={vehicles.map((vehicle) => ({
+            id: vehicle.id,
+            nameOrNumber: `${vehicle.nameOrNumber}${vehicle.rep ? ` (${vehicle.rep.name})` : ""}`
+          }))}
           shops={shops.map((shop) => ({ id: shop.id, name: shop.name }))}
           stockRows={serializedStockRows}
           defaultShopId={shopId ?? ""}

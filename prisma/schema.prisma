@@ -61,7 +61,9 @@ model SalesRep {
   supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   createdAt  DateTime @default(now())
 
-  products Product[]
+  products   Product[]
+  allocations RepProductStock[]
+  vehicles   Vehicle[]
 
   @@index([supplierId])
 }
@@ -83,11 +85,27 @@ model Product {
   batches       ProductBatch[]
   invoiceItems  InvoiceItem[]
   ledgerEntries VehicleStockLedger[]
+  repStocks     RepProductStock[]
 
   @@unique([name, measurement, supplierId])
   @@index([barcode, supplierId])
   @@index([itemCode, supplierId])
   @@index([repId])
+}
+
+model RepProductStock {
+  id                String   @id @default(uuid())
+  repId             String
+  rep               SalesRep @relation(fields: [repId], references: [id], onDelete: Cascade)
+  productId         String
+  product           Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  allocatedQuantity Int
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([repId, productId])
+  @@index([repId])
+  @@index([productId])
 }
 
 model ProductBatch {
@@ -113,12 +131,16 @@ model ProductBatch {
 model Vehicle {
   id           String   @id @default(uuid())
   nameOrNumber String   @unique
+  repId        String?
+  rep          SalesRep?            @relation(fields: [repId], references: [id], onDelete: SetNull)
   createdAt    DateTime @default(now())
 
   loads         VehicleLoad[]
   returns       VehicleReturn[]
   invoices      Invoice[]
   ledgerEntries VehicleStockLedger[]
+
+  @@index([repId])
 }
 
 model Shop {

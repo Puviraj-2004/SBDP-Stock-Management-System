@@ -1,14 +1,20 @@
+import { type AcBillItem } from "@/components/RepAcBillsModal";
 import { PageHeader } from "@/components/ui";
 import { SalesRepDialog } from "@/components/SalesRepDialog";
 import { SalesRepsTable } from "@/components/SalesRepsTable";
+import { paymentCountsTowardBalance } from "@/lib/balance";
+import { toDateInputValue } from "@/lib/dates";
 import { prisma } from "@/lib/db";
+import { getCompanyStockByProductIds } from "@/lib/stockLedger";
 
 export default async function SalesRepsPage() {
-  const [reps, suppliers, allProducts] = await Promise.all([
+  const [reps, suppliers, products, unpaidInvoices] = await Promise.all([
     prisma.salesRep.findMany({
       include: {
         supplier: { select: { id: true, name: true } },
-        products: { select: { id: true, name: true, measurement: true } }
+        products: { select: { id: true, name: true, measurement: true } },
+        allocations: { select: { productId: true, allocatedQuantity: true } },
+        vehicles: { select: { id: true, nameOrNumber: true } }
       },
       orderBy: [{ supplier: { name: "asc" } }, { name: "asc" }]
     }),
@@ -17,19 +23,100 @@ export default async function SalesRepsPage() {
       orderBy: { name: "asc" }
     }),
     prisma.product.findMany({
-      select: { id: true, name: true, measurement: true, supplierId: true, repId: true },
+      select: {
+        id: true,
+        name: true,
+        measurement: true,
+        supplierId: true,
+        barcode: true,
+        itemCode: true
+      },
       orderBy: { name: "asc" }
+    }),
+    prisma.invoice.findMany({
+      where: {
+        paidStatus: { in: ["unpaid", "partial"] },
+        vehicleId: { not: null }
+      },
+      select: {
+        id: true,
+        vehicleId: true,
+        invoiceDate: true,
+        referenceNumber: true,
+        totalAmount: true,
+        paidStatus: true,
+        shop: { select: { name: true } },
+        vehicle: { select: { nameOrNumber: true } },
+        allocations: {
+          select: {
+            amount: true,
+            payment: { select: { method: true, chequeStatus: true } }
+          }
+        }
+      },
+      orderBy: { invoiceDate: "desc" }
     })
   ]);
+
+  const allAllocations = reps.flatMap((r) =>
+    r.allocations.map((a) => ({
+      repId: r.id,
+      productId: a.productId,
+      allocatedQuantity: a.allocatedQuantity
+    }))
+  );
+
+  const stockByProductId = await getCompanyStockByProductIds(products.map((p: { id: string }) => p.id));
+  const productsWithStock = products.map((p) => ({
+    ...p,
+    stock: stockByProductId.get(p.id) ?? 0
+  }));
+
+  // Map unpaid invoices to their respective sales reps via assigned vehicles
+  const acBillsByRepId: Record<string, AcBillItem[]> = {};
+
+  for (const inv of unpaidInvoices) {
+    if (!inv.vehicleId) continue;
+    const rep = reps.find((r) => r.vehicles?.some((v) => v.id === inv.vehicleId));
+    if (!rep) continue;
+
+    const paid = inv.allocations
+      .filter((a) => paymentCountsTowardBalance(a.payment))
+      .reduce((sum, a) => sum + Number(a.amount), 0);
+    const balance = Math.max(0, Number(inv.totalAmount) - paid);
+
+    const billItem: AcBillItem = {
+      id: inv.id,
+      invoiceDate: toDateInputValue(inv.invoiceDate),
+      referenceNumber: inv.referenceNumber,
+      shopName: inv.shop.name,
+      vehicleName: inv.vehicle?.nameOrNumber ?? null,
+      totalAmount: Number(inv.totalAmount),
+      paidAmount: paid,
+      balanceAmount: balance,
+      paidStatus: inv.paidStatus as "unpaid" | "partial" | "paid"
+    };
+
+    if (!acBillsByRepId[rep.id]) {
+      acBillsByRepId[rep.id] = [];
+    }
+    acBillsByRepId[rep.id].push(billItem);
+  }
 
   return (
     <>
       <PageHeader
         title="Sales Representatives"
-        description="Manage supplier sales reps, assign products, and track representative coverage."
-        action={<SalesRepDialog suppliers={suppliers} products={allProducts} />}
+        description="Manage supplier sales reps, assigned vehicles, product stocks, and pending A/C bills."
+        action={<SalesRepDialog suppliers={suppliers} />}
       />
-      <SalesRepsTable reps={reps} suppliers={suppliers} allProducts={allProducts} />
+      <SalesRepsTable
+        reps={reps}
+        suppliers={suppliers}
+        allProducts={productsWithStock}
+        allAllocations={allAllocations}
+        acBillsByRepId={acBillsByRepId}
+      />
     </>
   );
 }

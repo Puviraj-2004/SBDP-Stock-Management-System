@@ -12,6 +12,11 @@ import { createVehicleLoadFormAction, createVehicleReturnFormAction, deleteVehic
 type VehicleOption = {
   id: string;
   nameOrNumber: string;
+  rep?: {
+    id: string;
+    name: string;
+    supplier?: { name: string } | null;
+  } | null;
 };
 
 type VehicleStockRow = {
@@ -27,6 +32,7 @@ type VehicleStockRow = {
 
 type LoadBatchOption = {
   id: string;
+  productId: string;
   productName: string;
   measurement: string;
   supplierName: string;
@@ -34,6 +40,8 @@ type LoadBatchOption = {
   itemCode: string | null;
   expiryLabel: string;
   warehouseBalance: number;
+  repQuota?: number;
+  repRemaining?: number;
 };
 
 type RecentLoad = {
@@ -59,6 +67,7 @@ export function VehicleStockWorkPage({
   vehicles,
   selectedVehicleId,
   selectedVehicleName,
+  assignedRepName,
   stockRows,
   loadBatches,
   recentLoads,
@@ -68,6 +77,7 @@ export function VehicleStockWorkPage({
   vehicles: VehicleOption[];
   selectedVehicleId: string;
   selectedVehicleName: string;
+  assignedRepName?: string | null;
   stockRows: VehicleStockRow[];
   loadBatches: LoadBatchOption[];
   recentLoads: RecentLoad[];
@@ -111,13 +121,24 @@ export function VehicleStockWorkPage({
             id="vehicleId"
             name="vehicleId"
             defaultValue={selectedVehicleId}
-            className="min-w-56"
+            className="min-w-64"
             onChange={(event) => router.push(`/operations/vehicle-stock?vehicleId=${event.target.value}`)}
           >
             {vehicles.map((vehicle) => (
-              <option key={vehicle.id} value={vehicle.id}>{vehicle.nameOrNumber}</option>
+              <option key={vehicle.id} value={vehicle.id}>
+                {vehicle.nameOrNumber}
+                {vehicle.rep ? ` (${vehicle.rep.name})` : ""}
+              </option>
             ))}
           </Select>
+          {vehicles.find((v) => v.id === selectedVehicleId)?.rep ? (
+            <span className="text-xs text-emerald-800 font-medium">
+              Assigned Rep: {vehicles.find((v) => v.id === selectedVehicleId)?.rep?.name}{" "}
+              {vehicles.find((v) => v.id === selectedVehicleId)?.rep?.supplier
+                ? `(${vehicles.find((v) => v.id === selectedVehicleId)?.rep?.supplier?.name})`
+                : ""}
+            </span>
+          ) : null}
         </form>
         <Button type="button" onClick={() => setDialog({ type: "load" })} disabled={!selectedVehicleId || loadBatches.length === 0}>
           <PackagePlus size={16} />
@@ -282,6 +303,7 @@ export function VehicleStockWorkPage({
         <LoadDialog
           vehicleId={selectedVehicleId}
           vehicleName={selectedVehicleName}
+          assignedRepName={assignedRepName}
           today={today}
           redirectTo={selectedVehicle}
           batches={loadBatches}
@@ -329,6 +351,7 @@ function Modal({
 function LoadDialog({
   vehicleId,
   vehicleName,
+  assignedRepName,
   today,
   redirectTo,
   batches,
@@ -337,6 +360,7 @@ function LoadDialog({
 }: {
   vehicleId: string;
   vehicleName: string;
+  assignedRepName?: string | null;
   today: string;
   redirectTo: string;
   batches: LoadBatchOption[];
@@ -347,6 +371,14 @@ function LoadDialog({
   const [selectedBatchId, setSelectedBatchId] = useState(defaultBatchId ?? "");
   const [scanMessage, setScanMessage] = useState("");
   const [state, formAction, pending] = useActionState(createVehicleLoadFormAction, {});
+
+  const selectedBatch = batches.find((b) => b.id === selectedBatchId);
+  const maxLoadable = selectedBatch
+    ? Math.min(
+        selectedBatch.warehouseBalance,
+        selectedBatch.repRemaining !== undefined ? selectedBatch.repRemaining : selectedBatch.warehouseBalance
+      )
+    : undefined;
 
   useEffect(() => {
     setSelectedBatchId(defaultBatchId ?? "");
@@ -401,19 +433,41 @@ function LoadDialog({
           onCommit={selectScannedBatch}
         />
         {scanMessage ? <div className="rounded-md bg-[#e7e2d8] p-3 text-sm text-ink">{scanMessage}</div> : null}
+        {batches.length === 0 ? (
+          <div className="rounded-md bg-amber-50 p-3 text-sm text-amber-800">
+            {assignedRepName
+              ? `No available stock to load for ${assignedRepName}. Ensure products are allocated to this sales rep on the Sales Reps page and available in the warehouse.`
+              : "No available warehouse stock to load."}
+          </div>
+        ) : null}
         <Field label="Batch">
           <Select name="batchId" value={selectedBatchId} onChange={(event) => setSelectedBatchId(event.target.value)} required>
             <option value="">Select batch</option>
             {batches.map((batch) => (
               <option key={batch.id} value={batch.id}>
                 {batch.productName} {batch.measurement} - {batch.supplierName} - exp {batch.expiryLabel} - warehouse {batch.warehouseBalance}
+                {batch.repRemaining !== undefined ? ` (${assignedRepName ? `${assignedRepName} Quota` : "Quota"}: ${batch.repRemaining})` : ""}
                 {batch.barcode || batch.itemCode ? ` - ${batch.barcode ?? batch.itemCode}` : ""}
               </option>
             ))}
           </Select>
         </Field>
         <Field label="Quantity to load">
-          <Input name="quantityLoaded" type="number" min="1" required />
+          <Input name="quantityLoaded" type="number" min="1" max={maxLoadable} required />
+          {selectedBatch ? (
+            <div className="mt-1 text-xs text-muted">
+              Available to load: <strong className="text-emerald-700 font-semibold">{maxLoadable} units</strong>
+              {selectedBatch.repRemaining !== undefined ? (
+                <span className="text-[11px] text-muted ml-1">
+                  (Warehouse: {selectedBatch.warehouseBalance} | {assignedRepName ? `${assignedRepName}'s` : "Rep"} Quota Left: {selectedBatch.repRemaining})
+                </span>
+              ) : (
+                <span className="text-[11px] text-muted ml-1">
+                  (Warehouse balance: {selectedBatch.warehouseBalance})
+                </span>
+              )}
+            </div>
+          ) : null}
         </Field>
         {state.message ? (
           <div className={`rounded-md p-3 text-sm ${state.ok ? "bg-emerald-50 text-emerald-800" : "bg-red-50 text-red-700"}`}>
@@ -421,8 +475,8 @@ function LoadDialog({
           </div>
         ) : null}
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onClose} disabled={pending}>Cancel</Button>
-          <Button type="submit" disabled={pending}>{pending ? "Saving..." : "Save load"}</Button>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={pending || batches.length === 0}>Cancel</Button>
+          <Button type="submit" disabled={pending || batches.length === 0}>{pending ? "Saving..." : "Save load"}</Button>
         </div>
       </form>
     </Modal>
