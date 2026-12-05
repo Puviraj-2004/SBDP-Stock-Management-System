@@ -10,13 +10,17 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const report = await getDailyProgress(
     url.searchParams.get("date") ?? undefined,
-    url.searchParams.get("supplierId") ?? undefined
+    url.searchParams.get("supplierId") ?? undefined,
+    { from: url.searchParams.get("from") ?? undefined, to: url.searchParams.get("to") ?? undefined }
   );
+  const { range } = report;
+  const fileDate = range ? `${range.from}_to_${range.to}` : report.selected;
+  const dateLabel = range ? `${displayDate(range.from)} to ${displayDate(range.to)}` : displayDate(report.selected);
 
-  return workbookResponse(`daily-report-${report.selected}.xlsx`, [
+  return workbookResponse(`daily-report-${fileDate}.xlsx`, [
     {
       name: "Daily Report",
-      title: `Daily Report - ${displayDate(report.selected)}`,
+      title: `Daily Report - ${dateLabel}`,
       columns: ["Section", "Metric", "Value"],
       rows: [
         ["Summary", "Sales Revenue", money(report.totals.sales)],

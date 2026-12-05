@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Banknote, Eye, PackageCheck, Receipt, RotateCcw, TrendingUp, Truck } from "lucide-react";
-import { ReportDateFilter } from "@/components/ReportDateFilter";
+import { ReportDateFilter, ReportDateRangeFilter } from "@/components/ReportDateFilter";
 import { ReportSupplierFilter } from "@/components/ReportSupplierFilter";
 import { getDailyProgress } from "@/lib/dailyReport";
 import { displayDate, money, startOfToday, toDateInputValue } from "@/lib/dates";
@@ -29,22 +29,27 @@ function methodLabel(method: string) {
 export default async function DailyReportPage({
   searchParams
 }: {
-  searchParams: Promise<{ date?: string; supplierId?: string }>;
+  searchParams: Promise<{ date?: string; from?: string; to?: string; supplierId?: string }>;
 }) {
-  const { date, supplierId } = await searchParams;
+  const { date, from, to, supplierId } = await searchParams;
   const [report, suppliers] = await Promise.all([
-    getDailyProgress(date, supplierId),
+    getDailyProgress(date, supplierId, { from, to }),
     prisma.supplier.findMany({ orderBy: { name: "asc" } })
   ]);
   const today = toDateInputValue(startOfToday());
+  const { range } = report;
+  const dateLabel = range && range.from !== range.to
+    ? `${displayDate(range.from)} to ${displayDate(range.to)}`
+    : (range?.from ?? report.selected) === today ? "Today" : displayDate(range?.from ?? report.selected);
 
   return (
     <div className="report-page">
       <div className="report-date-bar report-day-bar">
         <div className="report-date-title">
-          Daily report - {report.selected === today ? "Today" : displayDate(report.selected)}
+          Daily report - {dateLabel}
           {report.supplier ? ` - ${report.supplier.name}` : ""}
         </div>
+        <ReportDateRangeFilter date={report.selected} range={range} supplierId={report.supplier?.id} />
         <div className="report-date-picker">
           <ReportDateFilter value={report.selected} supplierId={report.supplier?.id} />
         </div>
@@ -52,6 +57,7 @@ export default async function DailyReportPage({
           <ReportSupplierFilter
             mode="daily"
             date={report.selected}
+            range={range}
             suppliers={suppliers.map((supplier) => ({ id: supplier.id, name: supplier.name }))}
             selectedSupplierId={report.supplier?.id}
           />

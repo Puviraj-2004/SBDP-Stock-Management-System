@@ -3,12 +3,21 @@ import { prisma } from "@/lib/db";
 import { dateInputToDate, displayDate, startOfToday, toDateInputValue } from "@/lib/dates";
 import { getInvoiceItemRevenues } from "@/lib/invoiceRevenue";
 
-export function dateRangeFromInput(value?: string) {
-  const selected = value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : toDateInputValue(startOfToday());
-  const start = dateInputToDate(selected);
-  const end = new Date(start);
+type ReportRange = { from?: string; to?: string };
+
+function isReportDate(value?: string): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    toDateInputValue(dateInputToDate(value)) === value;
+}
+
+export function dateRangeFromInput(value?: string, { from, to }: ReportRange = {}) {
+  const selected = isReportDate(value) ? value : toDateInputValue(startOfToday());
+  const range = isReportDate(from) && isReportDate(to) && from <= to ? { from, to } : null;
+  const start = dateInputToDate(range?.from ?? selected);
+  const asOfDate = dateInputToDate(range?.to ?? selected);
+  const end = new Date(asOfDate);
   end.setUTCDate(end.getUTCDate() + 1);
-  return { selected, start, end };
+  return { selected, range, start, end, asOfDate };
 }
 
 function invoiceLabel(invoice: { invoiceType: "sale" | "opening"; invoiceDate: Date; referenceNumber: string | null }) {
@@ -28,13 +37,12 @@ type DailyInvoiceRow = {
   invoiceType: "sale" | "opening";
 };
 
-export async function getDailyProgress(date?: string, supplierId?: string) {
-  return getDailyProgressForSupplier(date, supplierId);
+export async function getDailyProgress(date?: string, supplierId?: string, range?: ReportRange) {
+  return getDailyProgressForSupplier(date, supplierId, range);
 }
 
-export async function getDailyProgressForSupplier(date?: string, supplierId?: string) {
-  const { selected, start, end } = dateRangeFromInput(date);
-  const asOfDate = dateInputToDate(selected);
+export async function getDailyProgressForSupplier(date?: string, supplierId?: string, rangeInput?: ReportRange) {
+  const { selected, range, start, end, asOfDate } = dateRangeFromInput(date, rangeInput);
   const supplierWhere = supplierId ? { product: { supplierId } } : {};
 
   const [loads, returns, invoices, payments, vehicleBalances] = await Promise.all([
@@ -253,6 +261,7 @@ export async function getDailyProgressForSupplier(date?: string, supplierId?: st
 
   return {
     selected,
+    range,
     supplier,
     isSupplierFiltered: Boolean(effectiveSupplierId),
     hasActivity,
