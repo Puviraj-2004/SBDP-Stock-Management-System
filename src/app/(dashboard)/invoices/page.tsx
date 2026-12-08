@@ -1,34 +1,61 @@
 import Link from "next/link";
 import { AlertTriangle, Eye } from "lucide-react";
-import { InvoicesTable } from "@/components/InvoicesTable";
+import type { Prisma } from "@prisma/client";
+import { InvoicesTable, type InvoiceFilters } from "@/components/InvoicesTable";
 import { PaginationControls } from "@/components/PaginationControls";
 import { Badge, LinkButton, PageHeader, Panel, Table } from "@/components/ui";
 import { prisma } from "@/lib/db";
-import { displayDate, money, startOfToday, toDateInputValue } from "@/lib/dates";
+import { dateInputToDate, displayDate, money, startOfToday, toDateInputValue } from "@/lib/dates";
 import { DEFAULT_PAGE_SIZE, getPageCount, getPagination, parsePage } from "@/lib/pagination";
+
+function invoiceSearchConditions(query: string): Prisma.InvoiceWhereInput[] {
+  const contains = query.replace(/[\\%_]/g, "\\$&");
+  const textMatch = { contains, mode: "insensitive" as const };
+  const matches: Prisma.InvoiceWhereInput[] = [
+    { shop: { name: textMatch } },
+    { vehicle: { nameOrNumber: textMatch }, invoiceType: "sale" },
+    { referenceNumber: textMatch }
+  ];
+
+  if ("old invoice".includes(query.toLowerCase())) matches.push({ invoiceType: "opening" });
+  if (query === "-") matches.push({ invoiceType: "sale", vehicleId: null });
+
+  const amount = query.replace(/^LKR\s*/i, "");
+  if (/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(amount)) {
+    const value = amount.replace(/,/g, "");
+    if (Number(value) < 10_000_000_000) matches.push({ totalAmount: value });
+  }
+
+  return matches;
+}
 
 export default async function InvoicesPage({
   searchParams
 }: {
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { page: pageParam } = await searchParams;
-  const page = parsePage(pageParam);
+  const { page: pageParam, q, date, status, source } = await searchParams;
+  const parsedDate = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? dateInputToDate(date) : undefined;
+  const invoiceDate = parsedDate && toDateInputValue(parsedDate) === date ? parsedDate : undefined;
+  const paidStatus = status === "unpaid" || status === "partial" || status === "paid" ? status : undefined;
+  const filters: InvoiceFilters = {
+    q: typeof q === "string" ? q.trim() : "",
+    date: toDateInputValue(invoiceDate),
+    status: paidStatus ?? "",
+    source: source === "vehicle" || source === "opening" ? source : ""
+  };
+  const where: Prisma.InvoiceWhereInput = {
+    invoiceDate,
+    paidStatus,
+    ...(filters.source === "opening" ? { invoiceType: "opening" } : {}),
+    ...(filters.source === "vehicle" ? { invoiceType: "sale", vehicleId: { not: null } } : {}),
+    ...(filters.q ? { OR: invoiceSearchConditions(filters.q) } : {})
+  };
+
   const overdueCutoff = startOfToday();
   overdueCutoff.setUTCDate(overdueCutoff.getUTCDate() - 30);
-  const [invoices, totalInvoices, overdueInvoices] = await Promise.all([
-    prisma.invoice.findMany({
-      include: {
-        shop: true,
-        vehicle: true,
-        allocations: { select: { paymentId: true } },
-        payments: { select: { id: true } },
-        _count: { select: { items: true } }
-      },
-      orderBy: [{ invoiceDate: "desc" }, { createdAt: "desc" }],
-      ...getPagination(page)
-    }),
-    prisma.invoice.count(),
+  const [totalInvoices, overdueInvoices] = await Promise.all([
+    prisma.invoice.count({ where }),
     prisma.invoice.findMany({
       where: {
         invoiceDate: { lt: overdueCutoff },
@@ -45,6 +72,20 @@ export default async function InvoicesPage({
       take: 10
     })
   ]);
+  const pageCount = getPageCount(totalInvoices);
+  const page = Math.min(parsePage(pageParam), pageCount);
+  const invoices = await prisma.invoice.findMany({
+    where,
+    include: {
+      shop: true,
+      vehicle: true,
+      allocations: { select: { paymentId: true } },
+      payments: { select: { id: true } },
+      _count: { select: { items: true } }
+    },
+    orderBy: [{ invoiceDate: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+    ...getPagination(page)
+  });
 
   return (
     <>
@@ -101,6 +142,7 @@ export default async function InvoicesPage({
         </Panel>
       ) : null}
       <InvoicesTable
+        filters={filters}
         rows={invoices.map((invoice) => ({
           id: invoice.id,
           date: toDateInputValue(invoice.invoiceDate),
@@ -125,9 +167,10 @@ export default async function InvoicesPage({
         <PaginationControls
           pathname="/invoices"
           page={page}
-          pageCount={getPageCount(totalInvoices)}
+          pageCount={pageCount}
           total={totalInvoices}
           pageSize={DEFAULT_PAGE_SIZE}
+          params={filters}
         />
       </div>
     </>

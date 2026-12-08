@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Edit, Eye, Trash2 } from "lucide-react";
 import { ConfirmSubmitButton } from "@/components/ConfirmSubmitButton";
 import { DatePickerInput } from "@/components/DatePickerInput";
@@ -22,39 +23,65 @@ type InvoiceRow = {
   paidStatus: "paid" | "partial" | "unpaid";
 };
 
-export function InvoicesTable({ rows }: { rows: InvoiceRow[] }) {
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("");
-  const [date, setDate] = useState("");
-  const [sourceState, setSourceState] = useState("");
+export type InvoiceFilters = { q: string; date: string; status: string; source: string };
 
-  const filteredRows = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    return rows.filter((row) => {
-      if (status && row.paidStatus !== status) return false;
-      if (date && row.date !== date) return false;
-      if (sourceState === "vehicle" && (row.sourceLabel === "-" || row.invoiceType === "opening")) return false;
-      if (sourceState === "opening" && row.invoiceType !== "opening") return false;
-      if (!normalized) return true;
+export function InvoicesTable({ rows, filters }: { rows: InvoiceRow[]; filters: InvoiceFilters }) {
+  const router = useRouter();
+  const [draft, setDraft] = useState(filters);
+  const [pending, startTransition] = useTransition();
+  const latestFilters = useRef(filters);
+  const requestedFilters = useRef(filters);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-      return [row.shopName, row.sourceLabel, row.referenceNumber, row.amountLabel]
-        .filter(Boolean)
-        .some((value) => value?.toLowerCase().includes(normalized));
-    });
-  }, [date, query, rows, status, sourceState]);
+  useEffect(() => {
+    if (pending || timer.current || latestFilters.current !== requestedFilters.current) return;
+
+    const latest = latestFilters.current;
+    if (latest.q.trim() === filters.q && latest.date === filters.date &&
+      latest.status === filters.status && latest.source === filters.source) return;
+
+    latestFilters.current = filters;
+    requestedFilters.current = filters;
+    setDraft(filters);
+  }, [filters, pending]);
+
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+
+  function updateFilters(change: Partial<InvoiceFilters>, delay = 0) {
+    const next = { ...latestFilters.current, ...change };
+    latestFilters.current = next;
+    setDraft(next);
+    if (timer.current) clearTimeout(timer.current);
+
+    function navigate() {
+      timer.current = null;
+      requestedFilters.current = next;
+      const params = new URLSearchParams();
+      for (const [name, value] of Object.entries(next)) {
+        if (value.trim()) params.set(name, value.trim());
+      }
+
+      startTransition(() => router.replace(`/invoices${params.size ? `?${params}` : ""}`, { scroll: false }));
+    }
+
+    if (delay) timer.current = setTimeout(navigate, delay);
+    else navigate();
+  }
 
   return (
-    <div className="grid gap-4">
+    <div className="grid gap-4" aria-busy={pending}>
       <div className="grid gap-2 md:grid-cols-[1fr_160px_160px_160px]">
-        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search shop, vehicle, reference, or amount" />
-        <DatePickerInput defaultValue={date} onDateChange={setDate} ariaLabel="Filter invoice date" />
-        <Select value={status} onChange={(event) => setStatus(event.target.value)}>
+        <Input value={draft.q} onChange={(event) => updateFilters({ q: event.target.value }, 300)} placeholder="Search shop, vehicle, reference, or amount" aria-label="Search invoices" />
+        <DatePickerInput defaultValue={draft.date} onDateChange={(date) => updateFilters({ date })} ariaLabel="Filter invoice date" />
+        <Select value={draft.status} onChange={(event) => updateFilters({ status: event.target.value })} aria-label="Filter payment status">
           <option value="">All statuses</option>
           <option value="unpaid">Unpaid</option>
           <option value="partial">Partial</option>
           <option value="paid">Paid</option>
         </Select>
-        <Select value={sourceState} onChange={(event) => setSourceState(event.target.value)}>
+        <Select value={draft.source} onChange={(event) => updateFilters({ source: event.target.value })} aria-label="Filter invoice source">
           <option value="">All sources</option>
           <option value="vehicle">Vehicle sale</option>
           <option value="opening">Old invoice</option>
@@ -62,7 +89,10 @@ export function InvoicesTable({ rows }: { rows: InvoiceRow[] }) {
       </div>
 
       <Table headers={["Date", "Shop", "Source", "Items", "Amount", "Payments", "Status", "Actions"]}>
-        {filteredRows.map((invoice) => (
+        {rows.length === 0 ? (
+          <tr><td colSpan={8} className="px-3 py-4 text-center text-muted">No invoices found.</td></tr>
+        ) : null}
+        {rows.map((invoice) => (
           <tr key={invoice.id}>
             <td className="px-3 py-2 tabular">{displayDate(invoice.date)}</td>
             <td className="px-3 py-2">{invoice.shopName}</td>
