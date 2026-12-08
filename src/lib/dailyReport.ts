@@ -155,8 +155,8 @@ export async function getDailyProgressForSupplier(date?: string, supplierId?: st
     : openingInvoices.reduce((sum, invoice) => sum + Number(invoice.totalAmount), 0);
   const profit = saleInvoices.reduce((sum, invoice) => {
     return sum + getInvoiceItemRevenues(invoice).filter(({ item }) => matchesSupplier(item.product.supplierId)).reduce((itemSum, { item, revenue }) => {
-      const cost = Number(item.batch.costPrice) * (item.quantity + item.freeQuantity);
-      return itemSum + revenue - cost;
+      const paidUnitCost = Number(item.batch.costPrice) * item.quantity;
+      return itemSum + revenue - paidUnitCost;
     }, 0);
   }, 0);
   const productMap = new Map<string, {
@@ -204,12 +204,12 @@ export async function getDailyProgressForSupplier(date?: string, supplierId?: st
   for (const invoice of saleInvoices) {
     for (const { item, revenue } of getInvoiceItemRevenues(invoice).filter(({ item }) => matchesSupplier(item.product.supplierId))) {
       const row = productRow(item.product);
-      const cost = Number(item.batch.costPrice) * (item.quantity + item.freeQuantity);
+      const paidUnitCost = Number(item.batch.costPrice) * item.quantity;
       row.sold += item.quantity;
       row.free += item.freeQuantity;
       row.issued += item.quantity + item.freeQuantity;
       row.revenue += revenue;
-      row.profit += revenue - cost;
+      row.profit += revenue - paidUnitCost;
     }
   }
 

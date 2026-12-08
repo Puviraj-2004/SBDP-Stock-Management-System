@@ -112,8 +112,8 @@ async function monthCore(month: string, supplierId?: string) {
   const issuedUnits = soldUnits + freeUnits;
   const profit = saleInvoices.reduce((sum, invoice) => {
     return sum + getInvoiceItemRevenues(invoice).filter(({ item }) => matchesSupplier(item.product.supplierId)).reduce((itemSum, { item, revenue }) => {
-      const cost = Number(item.batch.costPrice) * (item.quantity + item.freeQuantity);
-      return itemSum + revenue - cost;
+      const paidUnitCost = Number(item.batch.costPrice) * item.quantity;
+      return itemSum + revenue - paidUnitCost;
     }, 0);
   }, 0);
 
@@ -196,12 +196,12 @@ export async function getMonthlyProgressForSupplier(month?: string | null, suppl
         revenue: 0,
         profit: 0
       };
-      const cost = Number(item.batch.costPrice) * (item.quantity + item.freeQuantity);
+      const paidUnitCost = Number(item.batch.costPrice) * item.quantity;
       product.unitsSold += item.quantity;
       product.unitsFree += item.freeQuantity;
       product.unitsIssued += item.quantity + item.freeQuantity;
       product.revenue += revenue;
-      product.profit += revenue - cost;
+      product.profit += revenue - paidUnitCost;
       productMap.set(item.productId, product);
     }
   }
