@@ -136,6 +136,7 @@ export default async function MonthlyReportPage({
                 <th className="right">Free units</th>
                 <th className="right">Total issued</th>
                 <th className="right">Revenue</th>
+                <th className="right">Sales Subtotal</th>
                 <th className="right">Profit</th>
               </tr>
             </thead>
@@ -148,6 +149,7 @@ export default async function MonthlyReportPage({
                   <td className="right">{product.unitsFree}</td>
                   <td className="right">{product.unitsIssued}</td>
                   <td className="right strong">{money(product.revenue)}</td>
+                  <td className="right">{money(product.salesSubtotal)}</td>
                   <td className="right">{money(product.profit)}</td>
                 </tr>
               ))}

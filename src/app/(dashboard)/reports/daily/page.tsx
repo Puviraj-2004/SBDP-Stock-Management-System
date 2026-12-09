@@ -70,7 +70,7 @@ export default async function DailyReportPage({
         <>
           <div className="report-summary-grid">
             <SummaryCard icon={<Receipt size={20} />} label="Sales revenue" value={money(report.totals.sales)} note={`${report.totals.invoiceCount} sale invoices`} />
-            <SummaryCard icon={<TrendingUp size={20} />} label="Gross profit" value={money(report.totals.profit)} note="billable revenue less cost of paid units" />
+            <SummaryCard icon={<TrendingUp size={20} />} label="Gross profit" value={money(report.totals.profit)} note="invoice subtotal less cost of paid units" />
             {!report.isSupplierFiltered ? (
               <SummaryCard icon={<Receipt size={20} />} label="Old balance added" value={money(report.totals.openingBalanceAdded)} note={`${report.totals.oldInvoiceCount} old invoices`} />
             ) : null}

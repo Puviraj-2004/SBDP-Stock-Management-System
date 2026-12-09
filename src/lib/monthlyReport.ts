@@ -111,10 +111,12 @@ async function monthCore(month: string, supplierId?: string) {
     .reduce((itemSum, item) => itemSum + item.freeQuantity, 0), 0);
   const issuedUnits = soldUnits + freeUnits;
   const profit = saleInvoices.reduce((sum, invoice) => {
-    return sum + getInvoiceItemRevenues(invoice).filter(({ item }) => matchesSupplier(item.product.supplierId)).reduce((itemSum, { item, revenue }) => {
-      const paidUnitCost = Number(item.batch.costPrice) * item.quantity;
-      return itemSum + revenue - paidUnitCost;
-    }, 0);
+    return sum + invoice.items
+      .filter((item) => matchesSupplier(item.product.supplierId))
+      .reduce((itemSum, item) => {
+        const paidUnitCost = Number(item.batch.costPrice) * item.quantity;
+        return itemSum + Number(item.lineTotal) - paidUnitCost;
+      }, 0);
   }, 0);
 
   return { selected, start, end, invoices, saleInvoices, payments, loads, returns, totals: { sales, openingBalanceAdded, paymentsReceived, loadedUnits, returnedUnits, soldUnits, freeUnits, issuedUnits, profit } };
@@ -140,7 +142,17 @@ export async function getMonthlyProgressForSupplier(month?: string | null, suppl
   ]);
 
   const vehicleMap = new Map<string, { vehicleId: string; vehicle: string; loaded: number; sold: number; free: number; issued: number; returned: number }>();
-  const productMap = new Map<string, { productId: string; product: string; supplier: string; unitsSold: number; unitsFree: number; unitsIssued: number; revenue: number; profit: number }>();
+  const productMap = new Map<string, {
+    productId: string;
+    product: string;
+    supplier: string;
+    unitsSold: number;
+    unitsFree: number;
+    unitsIssued: number;
+    revenue: number;
+    salesSubtotal: number;
+    profit: number;
+  }>();
   const shopMap = new Map<string, { shopId: string; shop: string; invoiceTotal: number; paymentsReceived: number }>();
   const trendMap = new Map<string, number>();
 
@@ -194,14 +206,17 @@ export async function getMonthlyProgressForSupplier(month?: string | null, suppl
         unitsFree: 0,
         unitsIssued: 0,
         revenue: 0,
+        salesSubtotal: 0,
         profit: 0
       };
+      const lineSubtotal = Number(item.lineTotal);
       const paidUnitCost = Number(item.batch.costPrice) * item.quantity;
       product.unitsSold += item.quantity;
       product.unitsFree += item.freeQuantity;
       product.unitsIssued += item.quantity + item.freeQuantity;
       product.revenue += revenue;
-      product.profit += revenue - paidUnitCost;
+      product.salesSubtotal += lineSubtotal;
+      product.profit += lineSubtotal - paidUnitCost;
       productMap.set(item.productId, product);
     }
   }
