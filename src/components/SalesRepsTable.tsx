@@ -42,13 +42,15 @@ export function SalesRepsTable({
   suppliers,
   allProducts,
   allAllocations = [],
-  acBillsByRepId = {}
+  acBillsByRepId = {},
+  vehicleMetricsByRepId = {}
 }: {
   reps: RepItem[];
   suppliers: SupplierOption[];
   allProducts: ProductWithStock[];
   allAllocations?: { repId: string; productId: string; allocatedQuantity: number }[];
   acBillsByRepId?: Record<string, AcBillItem[]>;
+  vehicleMetricsByRepId?: Record<string, Record<string, { inVehicle: number; sold: number }>>;
 }) {
   const [search, setSearch] = useState("");
   const [supplierFilter, setSupplierFilter] = useState("");
@@ -129,6 +131,9 @@ export function SalesRepsTable({
             const totalAllocatedUnits = rep.allocations.reduce((sum, a) => sum + a.allocatedQuantity, 0);
             const assignedCount = rep.allocations.length > 0 ? rep.allocations.length : rep.products.length;
             const repBills = acBillsByRepId[rep.id] ?? [];
+            const repMetrics = vehicleMetricsByRepId[rep.id] ?? {};
+            const totalInVehicle = Object.values(repMetrics).reduce((sum, m) => sum + Math.max(0, m.inVehicle), 0);
+            const totalSold = Object.values(repMetrics).reduce((sum, m) => sum + m.sold, 0);
 
             return (
               <tr key={rep.id} className="hover:bg-slate-50/50">
@@ -193,6 +198,11 @@ export function SalesRepsTable({
                           {totalAllocatedUnits.toLocaleString()} units
                         </span>
                       ) : null}
+                      {totalInVehicle > 0 || totalSold > 0 ? (
+                        <span className="text-[11px] text-muted whitespace-nowrap">
+                          Vehicle: {totalInVehicle.toLocaleString()} • Sold: {totalSold.toLocaleString()}
+                        </span>
+                      ) : null}
                     </div>
 
                     <RepStockAllocationModal
@@ -201,6 +211,7 @@ export function SalesRepsTable({
                       products={allProducts}
                       allocations={rep.allocations}
                       allAllocations={allAllocations}
+                      repStockMetrics={repMetrics}
                       trigger={
                         <button
                           type="button"

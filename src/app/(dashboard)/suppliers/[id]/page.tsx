@@ -12,6 +12,9 @@ export default async function SupplierDetailPage({ params }: { params: Promise<{
     where: { id },
     include: {
       salesReps: {
+        include: {
+          vehicles: { select: { id: true } }
+        },
         orderBy: { name: "asc" }
       },
       products: {
@@ -32,7 +35,39 @@ export default async function SupplierDetailPage({ params }: { params: Promise<{
   });
   if (!supplier) notFound();
 
-  const stockByProductId = await getCompanyStockByProductIds(supplier.products.map((product) => product.id));
+  const allRepVehicleIds = supplier.salesReps.flatMap((r) => r.vehicles.map((v) => v.id));
+  const repIdByVehicleId = new Map<string, string>();
+  for (const r of supplier.salesReps) {
+    for (const v of r.vehicles) {
+      repIdByVehicleId.set(v.id, r.id);
+    }
+  }
+
+  const [stockByProductId, ledgerRows] = await Promise.all([
+    getCompanyStockByProductIds(supplier.products.map((product) => product.id)),
+    allRepVehicleIds.length > 0
+      ? prisma.vehicleStockLedger.groupBy({
+          by: ["vehicleId", "productId", "transactionType"],
+          where: { vehicleId: { in: allRepVehicleIds } },
+          _sum: { quantityChange: true }
+        })
+      : Promise.resolve([])
+  ]);
+
+  const repStockMetrics: Record<string, Record<string, { inVehicle: number; sold: number }>> = {};
+  for (const row of ledgerRows) {
+    const repId = repIdByVehicleId.get(row.vehicleId);
+    if (!repId) continue;
+    if (!repStockMetrics[repId]) repStockMetrics[repId] = {};
+    if (!repStockMetrics[repId][row.productId]) {
+      repStockMetrics[repId][row.productId] = { inVehicle: 0, sold: 0 };
+    }
+    const qtyChange = row._sum.quantityChange ?? 0;
+    repStockMetrics[repId][row.productId].inVehicle += qtyChange;
+    if (row.transactionType === "sale") {
+      repStockMetrics[repId][row.productId].sold += Math.abs(qtyChange);
+    }
+  }
 
   const productRows = supplier.products.map((product) => {
     const stock = stockByProductId.get(product.id) ?? 0;
@@ -84,6 +119,7 @@ export default async function SupplierDetailPage({ params }: { params: Promise<{
         }}
         salesReps={supplier.salesReps}
         products={productRows}
+        repStockMetrics={repStockMetrics}
       />
     </>
   );

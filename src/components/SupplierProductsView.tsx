@@ -41,21 +41,28 @@ type SupplierInfo = {
 export function SupplierProductsView({
   supplier,
   salesReps,
-  products
+  products,
+  repStockMetrics = {}
 }: {
   supplier: SupplierInfo;
   salesReps: SalesRepInfo[];
   products: ProductRowItem[];
+  repStockMetrics?: Record<string, Record<string, { inVehicle: number; sold: number }>>;
 }) {
   const [selectedRepFilter, setSelectedRepFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
+
+  function getRepBalance(repId: string, productId: string, allocatedQuantity: number) {
+    const sold = repStockMetrics[repId]?.[productId]?.sold ?? 0;
+    return Math.max(0, allocatedQuantity - sold);
+  }
 
   // Filter products by selected rep and search term
   const filteredProducts = useMemo(() => {
     return products
       .map((p) => {
         const totalAllocatedToReps =
-          p.repStocks?.reduce((sum, rs) => sum + rs.allocatedQuantity, 0) ?? 0;
+          p.repStocks?.reduce((sum, rs) => sum + getRepBalance(rs.repId, p.id, rs.allocatedQuantity), 0) ?? 0;
         const unassignedWarehouseStock = Math.max(0, p.stock - totalAllocatedToReps);
 
         let displayStock = p.stock;
@@ -70,8 +77,8 @@ export function SupplierProductsView({
         } else {
           // Specific rep selected
           const allocation = p.repStocks?.find((rs) => rs.repId === selectedRepFilter);
-          displayStock = allocation?.allocatedQuantity ?? 0;
-          isMatchedToFilter = displayStock > 0;
+          displayStock = allocation ? getRepBalance(selectedRepFilter, p.id, allocation.allocatedQuantity) : 0;
+          isMatchedToFilter = Boolean(allocation && allocation.allocatedQuantity > 0);
         }
 
         const displayCostValue = p.costPrice !== null ? displayStock * p.costPrice : 0;
@@ -123,10 +130,11 @@ export function SupplierProductsView({
   // Total allocated across all reps for all products
   const totalAllocatedAllUnits = useMemo(() => {
     return products.reduce((sum, p) => {
-      const allocated = p.repStocks?.reduce((s, rs) => s + rs.allocatedQuantity, 0) ?? 0;
+      const allocated =
+        p.repStocks?.reduce((s, rs) => s + getRepBalance(rs.repId, p.id, rs.allocatedQuantity), 0) ?? 0;
       return sum + allocated;
     }, 0);
-  }, [products]);
+  }, [products, repStockMetrics]);
 
   // Total unassigned warehouse balance
   const totalUnassignedUnits = Math.max(0, totalAllUnits - totalAllocatedAllUnits);
@@ -134,10 +142,11 @@ export function SupplierProductsView({
   // Number of products with unassigned stock
   const unassignedProductsCount = useMemo(() => {
     return products.filter((p) => {
-      const allocated = p.repStocks?.reduce((sum, rs) => sum + rs.allocatedQuantity, 0) ?? 0;
+      const allocated =
+        p.repStocks?.reduce((sum, rs) => sum + getRepBalance(rs.repId, p.id, rs.allocatedQuantity), 0) ?? 0;
       return p.stock - allocated > 0;
     }).length;
-  }, [products]);
+  }, [products, repStockMetrics]);
 
   // Selected Rep details if a specific rep is selected
   const activeRep = useMemo(
@@ -417,12 +426,13 @@ export function SupplierProductsView({
                       {activeAllocations.length > 0 ? (
                         activeAllocations.map((rs) => {
                           const rName = salesReps.find((r) => r.id === rs.repId)?.name ?? "Rep";
+                          const repBal = getRepBalance(rs.repId, product.id, rs.allocatedQuantity);
                           return (
                             <span
                               key={rs.repId}
                               className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 border border-emerald-200"
                             >
-                              {rName}: {rs.allocatedQuantity.toLocaleString()}
+                              {rName}: {repBal.toLocaleString()}
                             </span>
                           );
                         })
@@ -435,9 +445,17 @@ export function SupplierProductsView({
                       Unassigned Stock: {product.displayStock.toLocaleString()}
                     </span>
                   ) : (
-                    <span className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800 border border-emerald-200">
-                      {activeRep?.name}: {product.displayStock.toLocaleString()} units
-                    </span>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800 border border-emerald-200 w-fit">
+                        {activeRep?.name}: {product.displayStock.toLocaleString()} units
+                      </span>
+                      {(repStockMetrics[selectedRepFilter]?.[product.id]?.sold ?? 0) > 0 ||
+                      (repStockMetrics[selectedRepFilter]?.[product.id]?.inVehicle ?? 0) > 0 ? (
+                        <span className="text-[11px] text-muted">
+                          Assigned: {(product.repStocks?.find((rs) => rs.repId === selectedRepFilter)?.allocatedQuantity ?? 0).toLocaleString()} • Sold: {(repStockMetrics[selectedRepFilter]?.[product.id]?.sold ?? 0).toLocaleString()} • Vehicle: {Math.max(0, repStockMetrics[selectedRepFilter]?.[product.id]?.inVehicle ?? 0).toLocaleString()}
+                        </span>
+                      ) : null}
+                    </div>
                   )}
                 </td>
 

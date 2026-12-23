@@ -27,6 +27,7 @@ export function RepStockAllocationModal({
   products,
   allocations,
   allAllocations = [],
+  repStockMetrics = {},
   trigger
 }: {
   rep: { id: string; name: string; supplierId: string };
@@ -34,6 +35,7 @@ export function RepStockAllocationModal({
   products: ProductWithStock[];
   allocations: RepStockAllocation[];
   allAllocations?: { repId: string; productId: string; allocatedQuantity: number }[];
+  repStockMetrics?: Record<string, { inVehicle: number; sold: number }>;
   trigger?: React.ReactNode;
 }) {
   const router = useRouter();
@@ -140,7 +142,7 @@ export function RepStockAllocationModal({
 
       {open ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
-          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-lg border border-line bg-white p-5 shadow-2xl">
+          <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-lg border border-line bg-white p-5 shadow-2xl">
             {/* Modal Header */}
             <div className="mb-4 flex items-center justify-between gap-3 border-b border-line pb-3">
               <div>
@@ -201,10 +203,10 @@ export function RepStockAllocationModal({
 
             {/* Products Table */}
             <div className="rounded-md border border-line bg-white">
-              <Table headers={["Product", "Measurement", "Warehouse Stock", "Other Reps", "Assigned to Rep", "Remaining in Warehouse", "Actions"]}>
+              <Table headers={["Product", "Measurement", "Warehouse Stock", "Other Reps", "Assigned to Rep", "In Vehicle", "Sold", "Rep Balance", "Remaining in Warehouse", "Actions"]}>
                 {filteredProducts.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-xs text-muted">
+                    <td colSpan={10} className="py-8 text-center text-xs text-muted">
                       No products found for this supplier.
                     </td>
                   </tr>
@@ -216,6 +218,10 @@ export function RepStockAllocationModal({
 
                     const otherRepsAllocated = otherAllocationsByProductId.get(product.id) ?? 0;
                     const maxAvailableForThisRep = Math.max(0, product.stock - otherRepsAllocated);
+                    const metrics = repStockMetrics[product.id];
+                    const inVehicle = Math.max(0, metrics?.inVehicle ?? 0);
+                    const sold = metrics?.sold ?? 0;
+                    const remainingQuota = Math.max(0, thisRepAllocated - sold);
 
                     // Live remaining warehouse stock calculation
                     const currentInputNumber = parseInt(quantityInput, 10);
@@ -276,6 +282,39 @@ export function RepStockAllocationModal({
                             </span>
                           ) : (
                             <span className="text-xs text-muted">-</span>
+                          )}
+                        </td>
+
+                        {/* IN VEHICLE */}
+                        <td className="px-3 py-2 tabular text-xs">
+                          {inVehicle > 0 ? (
+                            <span className="inline-flex items-center rounded-md bg-blue-50 px-2 py-0.5 font-semibold text-blue-800 border border-blue-200">
+                              {inVehicle.toLocaleString()} units
+                            </span>
+                          ) : (
+                            <span className="text-muted">-</span>
+                          )}
+                        </td>
+
+                        {/* SOLD */}
+                        <td className="px-3 py-2 tabular text-xs">
+                          {sold > 0 ? (
+                            <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-800">
+                              {sold.toLocaleString()} units
+                            </span>
+                          ) : (
+                            <span className="text-muted">-</span>
+                          )}
+                        </td>
+
+                        {/* REP BALANCE */}
+                        <td className="px-3 py-2 tabular text-xs">
+                          {isAssigned ? (
+                            <span className="inline-flex items-center rounded-md bg-teal-50 px-2 py-0.5 font-semibold text-teal-800 border border-teal-200">
+                              {remainingQuota.toLocaleString()} units
+                            </span>
+                          ) : (
+                            <span className="text-muted">-</span>
                           )}
                         </td>
 

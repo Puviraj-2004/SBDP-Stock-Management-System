@@ -66,7 +66,42 @@ export default async function SalesRepsPage() {
     }))
   );
 
-  const stockByProductId = await getCompanyStockByProductIds(products.map((p: { id: string }) => p.id));
+  const allRepVehicleIds = reps.flatMap((r) => r.vehicles.map((v) => v.id));
+  const repIdByVehicleId = new Map<string, string>();
+  for (const r of reps) {
+    for (const v of r.vehicles) {
+      repIdByVehicleId.set(v.id, r.id);
+    }
+  }
+
+  const [stockByProductId, ledgerRows] = await Promise.all([
+    getCompanyStockByProductIds(products.map((p: { id: string }) => p.id)),
+    allRepVehicleIds.length > 0
+      ? prisma.vehicleStockLedger.groupBy({
+          by: ["vehicleId", "productId", "transactionType"],
+          where: { vehicleId: { in: allRepVehicleIds } },
+          _sum: { quantityChange: true }
+        })
+      : Promise.resolve([])
+  ]);
+
+  const vehicleMetricsByRepId: Record<string, Record<string, { inVehicle: number; sold: number }>> = {};
+  for (const row of ledgerRows) {
+    const repId = repIdByVehicleId.get(row.vehicleId);
+    if (!repId) continue;
+    if (!vehicleMetricsByRepId[repId]) {
+      vehicleMetricsByRepId[repId] = {};
+    }
+    if (!vehicleMetricsByRepId[repId][row.productId]) {
+      vehicleMetricsByRepId[repId][row.productId] = { inVehicle: 0, sold: 0 };
+    }
+    const qtyChange = row._sum.quantityChange ?? 0;
+    vehicleMetricsByRepId[repId][row.productId].inVehicle += qtyChange;
+    if (row.transactionType === "sale") {
+      vehicleMetricsByRepId[repId][row.productId].sold += Math.abs(qtyChange);
+    }
+  }
+
   const productsWithStock = products.map((p) => ({
     ...p,
     stock: stockByProductId.get(p.id) ?? 0
@@ -116,6 +151,7 @@ export default async function SalesRepsPage() {
         allProducts={productsWithStock}
         allAllocations={allAllocations}
         acBillsByRepId={acBillsByRepId}
+        vehicleMetricsByRepId={vehicleMetricsByRepId}
       />
     </>
   );
