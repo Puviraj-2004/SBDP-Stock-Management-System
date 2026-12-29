@@ -4,7 +4,7 @@ import { SupplierProductsView } from "@/components/SupplierProductsView";
 import { deleteSupplierAction } from "@/lib/actions";
 import { LinkButton, PageHeader } from "@/components/ui";
 import { prisma } from "@/lib/db";
-import { getCompanyStockByProductIds } from "@/lib/stockLedger";
+import { getCompanyStockByProductIds, getWarehouseBalancesByBatchIds } from "@/lib/stockLedger";
 
 export default async function SupplierDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -43,8 +43,12 @@ export default async function SupplierDetailPage({ params }: { params: Promise<{
     }
   }
 
-  const [stockByProductId, ledgerRows] = await Promise.all([
-    getCompanyStockByProductIds(supplier.products.map((product) => product.id)),
+  const allBatchIds = supplier.products.flatMap((p) => p.batches.map((b) => b.id));
+  const asOfAll = new Date(Date.UTC(9999, 11, 31));
+
+  const [stockByProductId, warehouseBalanceByBatchId, ledgerRows] = await Promise.all([
+    getCompanyStockByProductIds(supplier.products.map((product) => product.id), asOfAll),
+    getWarehouseBalancesByBatchIds(allBatchIds, asOfAll),
     allRepVehicleIds.length > 0
       ? prisma.vehicleStockLedger.groupBy({
           by: ["vehicleId", "productId", "transactionType"],
@@ -70,7 +74,11 @@ export default async function SupplierDetailPage({ params }: { params: Promise<{
   }
 
   const productRows = supplier.products.map((product) => {
-    const stock = stockByProductId.get(product.id) ?? 0;
+    const companyStock = stockByProductId.get(product.id) ?? 0;
+    const stock = product.batches.reduce(
+      (sum, batch) => sum + (warehouseBalanceByBatchId.get(batch.id) ?? 0),
+      0
+    );
     const latestBatch = product.batches[0];
     const costPrice = latestBatch ? Number(latestBatch.costPrice) : null;
     const totalCostValue = costPrice !== null ? stock * costPrice : 0;
@@ -84,6 +92,7 @@ export default async function SupplierDetailPage({ params }: { params: Promise<{
       sellingPrice: Number(product.sellingPrice),
       mrp: product.mrp !== null ? Number(product.mrp) : null,
       stock,
+      companyStock,
       costPrice,
       totalCostValue,
       repId: product.repId,

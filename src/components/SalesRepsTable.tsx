@@ -48,7 +48,7 @@ export function SalesRepsTable({
   reps: RepItem[];
   suppliers: SupplierOption[];
   allProducts: ProductWithStock[];
-  allAllocations?: { repId: string; productId: string; allocatedQuantity: number }[];
+  allAllocations?: { repId: string; productId: string; allocatedQuantity: number; remainingQuantity?: number }[];
   acBillsByRepId?: Record<string, AcBillItem[]>;
   vehicleMetricsByRepId?: Record<string, Record<string, { inVehicle: number; sold: number }>>;
 }) {

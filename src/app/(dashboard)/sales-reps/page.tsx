@@ -58,14 +58,6 @@ export default async function SalesRepsPage() {
     })
   ]);
 
-  const allAllocations = reps.flatMap((r) =>
-    r.allocations.map((a) => ({
-      repId: r.id,
-      productId: a.productId,
-      allocatedQuantity: a.allocatedQuantity
-    }))
-  );
-
   const allRepVehicleIds = reps.flatMap((r) => r.vehicles.map((v) => v.id));
   const repIdByVehicleId = new Map<string, string>();
   for (const r of reps) {
@@ -74,8 +66,9 @@ export default async function SalesRepsPage() {
     }
   }
 
+  const asOfAll = new Date(Date.UTC(9999, 11, 31));
   const [stockByProductId, ledgerRows] = await Promise.all([
-    getCompanyStockByProductIds(products.map((p: { id: string }) => p.id)),
+    getCompanyStockByProductIds(products.map((p: { id: string }) => p.id), asOfAll),
     allRepVehicleIds.length > 0
       ? prisma.vehicleStockLedger.groupBy({
           by: ["vehicleId", "productId", "transactionType"],
@@ -101,6 +94,15 @@ export default async function SalesRepsPage() {
       vehicleMetricsByRepId[repId][row.productId].sold += Math.abs(qtyChange);
     }
   }
+
+  const allAllocations = reps.flatMap((r) =>
+    r.allocations.map((a) => ({
+      repId: r.id,
+      productId: a.productId,
+      allocatedQuantity: a.allocatedQuantity,
+      remainingQuantity: a.allocatedQuantity
+    }))
+  );
 
   const productsWithStock = products.map((p) => ({
     ...p,

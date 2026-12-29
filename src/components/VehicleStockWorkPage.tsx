@@ -459,7 +459,7 @@ function LoadDialog({
               Available to load: <strong className="text-emerald-700 font-semibold">{maxLoadable} units</strong>
               {selectedBatch.repRemaining !== undefined ? (
                 <span className="text-[11px] text-muted ml-1">
-                  (Warehouse: {selectedBatch.warehouseBalance} | {assignedRepName ? `${assignedRepName}'s` : "Rep"} Quota Left: {selectedBatch.repRemaining})
+                  ({assignedRepName ? `${assignedRepName}'s` : "Rep"} Quota Left: {selectedBatch.repRemaining})
                 </span>
               ) : (
                 <span className="text-[11px] text-muted ml-1">

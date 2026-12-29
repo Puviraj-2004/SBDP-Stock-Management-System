@@ -24,6 +24,7 @@ type ProductRowItem = {
   sellingPrice: number | string;
   mrp: number | string | null;
   stock: number;
+  companyStock?: number;
   costPrice: number | null;
   totalCostValue: number;
   repId: string | null;
@@ -53,17 +54,18 @@ export function SupplierProductsView({
   const [search, setSearch] = useState("");
 
   function getRepBalance(repId: string, productId: string, allocatedQuantity: number) {
-    const sold = repStockMetrics[repId]?.[productId]?.sold ?? 0;
-    return Math.max(0, allocatedQuantity - sold);
+    const inVehicle = Math.max(0, repStockMetrics[repId]?.[productId]?.inVehicle ?? 0);
+    return Math.max(0, allocatedQuantity - inVehicle);
   }
 
   // Filter products by selected rep and search term
   const filteredProducts = useMemo(() => {
     return products
       .map((p) => {
+        const companyTotal = p.companyStock ?? p.stock;
         const totalAllocatedToReps =
-          p.repStocks?.reduce((sum, rs) => sum + getRepBalance(rs.repId, p.id, rs.allocatedQuantity), 0) ?? 0;
-        const unassignedWarehouseStock = Math.max(0, p.stock - totalAllocatedToReps);
+          p.repStocks?.reduce((sum, rs) => sum + rs.allocatedQuantity, 0) ?? 0;
+        const unassignedWarehouseStock = Math.max(0, companyTotal - totalAllocatedToReps);
 
         let displayStock = p.stock;
         let isMatchedToFilter = false;
@@ -122,6 +124,11 @@ export function SupplierProductsView({
     () => products.reduce((sum, p) => sum + p.stock, 0),
     [products]
   );
+  const totalCompanyUnits = useMemo(
+    () => products.reduce((sum, p) => sum + (p.companyStock ?? p.stock), 0),
+    [products]
+  );
+  const totalInVehiclesUnits = Math.max(0, totalCompanyUnits - totalAllUnits);
   const totalAllCostValue = useMemo(
     () => products.reduce((sum, p) => sum + p.totalCostValue, 0),
     [products]
@@ -131,28 +138,30 @@ export function SupplierProductsView({
   const totalAllocatedAllUnits = useMemo(() => {
     return products.reduce((sum, p) => {
       const allocated =
-        p.repStocks?.reduce((s, rs) => s + getRepBalance(rs.repId, p.id, rs.allocatedQuantity), 0) ?? 0;
+        p.repStocks?.reduce((s, rs) => s + rs.allocatedQuantity, 0) ?? 0;
       return sum + allocated;
     }, 0);
-  }, [products, repStockMetrics]);
+  }, [products]);
 
   // Total unassigned warehouse balance
-  const totalUnassignedUnits = Math.max(0, totalAllUnits - totalAllocatedAllUnits);
+  const totalUnassignedUnits = Math.max(0, totalCompanyUnits - totalAllocatedAllUnits);
 
   // Number of products with unassigned stock
   const unassignedProductsCount = useMemo(() => {
     return products.filter((p) => {
+      const companyTotal = p.companyStock ?? p.stock;
       const allocated =
-        p.repStocks?.reduce((sum, rs) => sum + getRepBalance(rs.repId, p.id, rs.allocatedQuantity), 0) ?? 0;
-      return p.stock - allocated > 0;
+        p.repStocks?.reduce((sum, rs) => sum + rs.allocatedQuantity, 0) ?? 0;
+      return companyTotal - allocated > 0;
     }).length;
-  }, [products, repStockMetrics]);
+  }, [products]);
 
   // Selected Rep details if a specific rep is selected
   const activeRep = useMemo(
     () => salesReps.find((r) => r.id === selectedRepFilter),
     [salesReps, selectedRepFilter]
   );
+  const isRepFilterView = selectedRepFilter !== "all" && selectedRepFilter !== "unassigned";
 
   return (
     <div className="grid gap-5">
@@ -167,7 +176,7 @@ export function SupplierProductsView({
                   ? "Total Warehouse Stock"
                   : selectedRepFilter === "unassigned"
                   ? "Unassigned Stock in Hand"
-                  : `${activeRep?.name ?? "Rep"} Allocated Stock`}
+                  : `${activeRep?.name ?? "Rep"} Warehouse Stock`}
               </h2>
               <div className="mt-2 text-2xl font-semibold tabular text-ink">
                 {activeStockUnits.toLocaleString()} units
@@ -175,12 +184,12 @@ export function SupplierProductsView({
               <div className="mt-1 text-xs text-muted">
                 {selectedRepFilter === "all" ? (
                   <>
-                    Allocated: {totalAllocatedAllUnits.toLocaleString()} | Unassigned: {totalUnassignedUnits.toLocaleString()}
+                    In Vehicles: {totalInVehiclesUnits.toLocaleString()} | Company Total: {totalCompanyUnits.toLocaleString()}
                   </>
                 ) : selectedRepFilter === "unassigned" ? (
-                  <>Across {filteredProducts.length} products (out of {totalAllUnits.toLocaleString()} total)</>
+                  <>Across {filteredProducts.length} products (out of {totalCompanyUnits.toLocaleString()} total)</>
                 ) : (
-                  <>Allocated quota for {activeRep?.name} (out of {totalAllUnits.toLocaleString()} total)</>
+                  <>Warehouse balance for {activeRep?.name} (out of {totalAllUnits.toLocaleString()} in warehouse)</>
                 )}
               </div>
             </div>
@@ -347,7 +356,7 @@ export function SupplierProductsView({
             <UserCheck size={16} className="text-emerald-700" />
             <span>
               Showing products allocated to <strong>{activeRep.name}</strong>
-              {activeRep.phone ? ` (${activeRep.phone})` : ""} — Allocated:{" "}
+              {activeRep.phone ? ` (${activeRep.phone})` : ""} — Warehouse Stock:{" "}
               <strong>{activeStockUnits.toLocaleString()} units</strong> (
               <strong>{money(activeStockCostValue)}</strong>)
             </span>
@@ -385,21 +394,32 @@ export function SupplierProductsView({
 
       {/* Products Table with REP Allocations column */}
       <Table
-        headers={[
-          "Product",
-          "Rep Allocations",
-          "Measurement",
-          "Barcode",
-          "Cost price",
-          "Selling",
-          "MRP",
-          "Stock",
-          "Total value"
-        ]}
+        headers={
+          isRepFilterView
+            ? [
+                "Product",
+                "Rep Stock (Warehouse)",
+                "Measurement",
+                "Cost price",
+                "Stock",
+                "Total value"
+              ]
+            : [
+                "Product",
+                "Rep Stock (Warehouse)",
+                "Measurement",
+                "Barcode",
+                "Cost price",
+                "Selling",
+                "MRP",
+                "Stock",
+                "Total value"
+              ]
+        }
       >
         {filteredProducts.length === 0 ? (
           <tr>
-            <td colSpan={9} className="py-8 text-center text-sm text-muted">
+            <td colSpan={isRepFilterView ? 6 : 9} className="py-8 text-center text-sm text-muted">
               No products found matching your filter.
             </td>
           </tr>
@@ -426,13 +446,14 @@ export function SupplierProductsView({
                       {activeAllocations.length > 0 ? (
                         activeAllocations.map((rs) => {
                           const rName = salesReps.find((r) => r.id === rs.repId)?.name ?? "Rep";
-                          const repBal = getRepBalance(rs.repId, product.id, rs.allocatedQuantity);
+                          const repInVeh = Math.max(0, repStockMetrics[rs.repId]?.[product.id]?.inVehicle ?? 0);
+                          const repWarehouseBal = Math.max(0, rs.allocatedQuantity - repInVeh);
                           return (
                             <span
                               key={rs.repId}
                               className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 border border-emerald-200"
                             >
-                              {rName}: {repBal.toLocaleString()}
+                              {rName}: {repWarehouseBal.toLocaleString()}
                             </span>
                           );
                         })
@@ -460,14 +481,20 @@ export function SupplierProductsView({
                 </td>
 
                 <td className="px-3 py-2">{product.measurement}</td>
-                <td className="px-3 py-2 tabular">{product.barcode ?? "-"}</td>
+                {!isRepFilterView ? (
+                  <td className="px-3 py-2 tabular">{product.barcode ?? "-"}</td>
+                ) : null}
                 <td className="px-3 py-2 tabular">
                   {product.costPrice !== null ? money(product.costPrice) : "-"}
                 </td>
-                <td className="px-3 py-2 tabular">{money(product.sellingPrice)}</td>
-                <td className="px-3 py-2 tabular">
-                  {product.mrp ? money(product.mrp) : "-"}
-                </td>
+                {!isRepFilterView ? (
+                  <>
+                    <td className="px-3 py-2 tabular">{money(product.sellingPrice)}</td>
+                    <td className="px-3 py-2 tabular">
+                      {product.mrp ? money(product.mrp) : "-"}
+                    </td>
+                  </>
+                ) : null}
                 <td className="px-3 py-2 tabular font-semibold">{product.displayStock.toLocaleString()}</td>
                 <td className="px-3 py-2 tabular font-semibold text-accent">
                   {money(product.displayCostValue)}

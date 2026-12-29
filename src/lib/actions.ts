@@ -606,6 +606,37 @@ export async function updateProductRepInlineAction(productId: string, repId: str
   return { ok: true };
 }
 
+async function getRepCommittedStock(repId: string, productId: string) {
+  const vehicles = await prisma.vehicle.findMany({
+    where: { repId },
+    select: { id: true }
+  });
+  if (vehicles.length === 0) {
+    return { inVehicle: 0, sold: 0, minRequired: 0 };
+  }
+
+  const ledgerRows = await prisma.vehicleStockLedger.groupBy({
+    by: ["transactionType"],
+    where: {
+      vehicleId: { in: vehicles.map((v) => v.id) },
+      productId
+    },
+    _sum: { quantityChange: true }
+  });
+
+  let inVehicle = 0;
+  let sold = 0;
+  for (const row of ledgerRows) {
+    const qtyChange = row._sum.quantityChange ?? 0;
+    inVehicle += qtyChange;
+    if (row.transactionType === "sale") {
+      sold += Math.abs(qtyChange);
+    }
+  }
+  inVehicle = Math.max(0, inVehicle);
+  return { inVehicle, sold, minRequired: inVehicle };
+}
+
 export async function allocateRepProductStockAction(formData: FormData) {
   const repId = String(formData.get("repId") ?? "");
   const productId = String(formData.get("productId") ?? "");
@@ -613,9 +644,10 @@ export async function allocateRepProductStockAction(formData: FormData) {
 
   if (!repId || !productId) throw new Error("Rep ID and Product ID are required");
 
-  const [rep, product] = await Promise.all([
+  const [rep, product, committed] = await Promise.all([
     prisma.salesRep.findUnique({ where: { id: repId }, select: { id: true, supplierId: true } }),
-    prisma.product.findUnique({ where: { id: productId }, select: { id: true, supplierId: true } })
+    prisma.product.findUnique({ where: { id: productId }, select: { id: true, supplierId: true } }),
+    getRepCommittedStock(repId, productId)
   ]);
 
   if (!rep || !product) throw new Error("Rep or Product not found");
@@ -624,14 +656,25 @@ export async function allocateRepProductStockAction(formData: FormData) {
   }
 
   if (quantity === 0) {
+    if (committed.minRequired > 0) {
+      throw new Error(
+        `Cannot remove allocation while ${committed.minRequired} units are currently in vehicle.`
+      );
+    }
     // If quantity is 0, remove allocation
     await prisma.repProductStock.deleteMany({
       where: { repId, productId }
     });
   } else {
-    // Check total warehouse stock and allocations of other reps
+    if (quantity < committed.minRequired) {
+      throw new Error(
+        `Cannot reduce allocation to ${quantity} units. Minimum required is ${committed.minRequired} units (currently in vehicle).`
+      );
+    }
+    // Check total company stock and allocations of other reps
+    const asOfAll = new Date(Date.UTC(9999, 11, 31));
     const [stockMap, otherAllocations] = await Promise.all([
-      getCompanyStockByProductIds([productId]),
+      getCompanyStockByProductIds([productId], asOfAll),
       prisma.repProductStock.findMany({
         where: {
           productId,
@@ -686,10 +729,19 @@ export async function deleteRepProductStockAction(formData: FormData) {
 
   if (!repId || !productId) throw new Error("Rep ID and Product ID are required");
 
-  const rep = await prisma.salesRep.findUnique({
-    where: { id: repId },
-    select: { supplierId: true }
-  });
+  const [rep, committed] = await Promise.all([
+    prisma.salesRep.findUnique({
+      where: { id: repId },
+      select: { supplierId: true }
+    }),
+    getRepCommittedStock(repId, productId)
+  ]);
+
+  if (committed.minRequired > 0) {
+    throw new Error(
+      `Cannot remove allocation while ${committed.minRequired} units are currently in vehicle.`
+    );
+  }
 
   await prisma.repProductStock.deleteMany({
     where: { repId, productId }
@@ -853,6 +905,46 @@ export async function deleteBatchAction(formData: FormData) {
   redirect("/stock");
 }
 
+async function validateRepLoadQuota(
+  tx: Prisma.TransactionClient,
+  vehicleId: string,
+  productId: string,
+  productName: string,
+  quantityLoaded: number
+) {
+  const vehicle = await tx.vehicle.findUnique({
+    where: { id: vehicleId },
+    include: { rep: true }
+  });
+
+  if (!vehicle?.repId) return;
+
+  const allocation = await tx.repProductStock.findUnique({
+    where: {
+      repId_productId: {
+        repId: vehicle.repId,
+        productId
+      }
+    }
+  });
+
+  if (!allocation || allocation.allocatedQuantity <= 0) {
+    throw new Error(`Product "${productName}" is not allocated to sales rep ${vehicle.rep?.name ?? ""}.`);
+  }
+
+  const vehicleStockRows = await getVehicleStockRows(vehicleId, new Date(Date.UTC(9999, 11, 31)), tx);
+  const currentInVehicle = vehicleStockRows
+    .filter((r) => r.productId === productId)
+    .reduce((sum, r) => sum + r.balance, 0);
+
+  const remainingQuota = Math.max(0, allocation.allocatedQuantity - currentInVehicle);
+  if (quantityLoaded > remainingQuota) {
+    throw new Error(
+      `Cannot load ${quantityLoaded} units. Only ${remainingQuota} units remain of ${vehicle.rep?.name}'s allocated quota (${allocation.allocatedQuantity} total allocated, ${currentInVehicle} in vehicle).`
+    );
+  }
+}
+
 export async function createVehicleLoadAction(formData: FormData) {
   const data = vehicleLoadSchema.parse(Object.fromEntries(formData));
   const redirectTo = getSafeRedirectPath(formData, `/operations/vehicle-stock?vehicleId=${data.vehicleId}`);
@@ -869,6 +961,8 @@ export async function createVehicleLoadAction(formData: FormData) {
     if (data.quantityLoaded > warehouseBalance) {
       throw new Error(`Only ${warehouseBalance} items are available in warehouse for this batch`);
     }
+
+    await validateRepLoadQuota(tx, data.vehicleId, batch.productId, batch.product.name, data.quantityLoaded);
 
     const createdLoad = await tx.vehicleLoad.create({
       data: {
@@ -923,37 +1017,7 @@ export async function createVehicleLoadFormAction(_previousState: ActionState, f
       }
 
       // If vehicle has an assigned sales rep, validate their allocated stock quota
-      const vehicle = await tx.vehicle.findUnique({
-        where: { id: data.vehicleId },
-        include: { rep: true }
-      });
-
-      if (vehicle?.repId) {
-        const allocation = await tx.repProductStock.findUnique({
-          where: {
-            repId_productId: {
-              repId: vehicle.repId,
-              productId: batch.productId
-            }
-          }
-        });
-
-        if (!allocation || allocation.allocatedQuantity <= 0) {
-          throw new Error(`Product "${batch.product.name}" is not allocated to sales rep ${vehicle.rep?.name ?? ""}.`);
-        }
-
-        const vehicleStockRows = await getVehicleStockRows(data.vehicleId, new Date(Date.UTC(9999, 11, 31)), tx);
-        const currentInVehicle = vehicleStockRows
-          .filter((r) => r.productId === batch.productId)
-          .reduce((sum, r) => sum + r.balance, 0);
-
-        const remainingQuota = Math.max(0, allocation.allocatedQuantity - currentInVehicle);
-        if (data.quantityLoaded > remainingQuota) {
-          throw new Error(
-            `Cannot load ${data.quantityLoaded} units. Only ${remainingQuota} units remain of ${vehicle.rep?.name}'s allocated quota (${allocation.allocatedQuantity} total allocated, ${currentInVehicle} already loaded in vehicle).`
-          );
-        }
-      }
+      await validateRepLoadQuota(tx, data.vehicleId, batch.productId, batch.product.name, data.quantityLoaded);
 
       const createdLoad = await tx.vehicleLoad.create({
         data: {
@@ -985,9 +1049,67 @@ export async function createVehicleLoadFormAction(_previousState: ActionState, f
 
     revalidatePath("/operations/vehicle-stock");
     revalidatePath("/stock");
+    revalidatePath("/sales-reps");
+    revalidatePath("/suppliers", "layout");
     return { ok: true, message: "Vehicle load saved." };
   } catch (error) {
     return { ok: false, message: getActionErrorMessage(error, "Unable to save vehicle load.") };
+  }
+}
+
+async function adjustRepAllocatedStockForInvoice(
+  tx: Prisma.TransactionClient,
+  vehicleId: string | null | undefined,
+  items: { productId: string; quantity: number; freeQuantity: number }[],
+  direction: "deduct" | "restore"
+) {
+  if (!vehicleId || items.length === 0) return;
+
+  const vehicle = await tx.vehicle.findUnique({
+    where: { id: vehicleId },
+    select: { repId: true }
+  });
+
+  if (!vehicle?.repId) return;
+
+  const qtyByProductId = new Map<string, number>();
+  for (const item of items) {
+    const physicalQty = item.quantity + item.freeQuantity;
+    if (physicalQty > 0) {
+      qtyByProductId.set(item.productId, (qtyByProductId.get(item.productId) ?? 0) + physicalQty);
+    }
+  }
+
+  for (const [productId, qty] of qtyByProductId) {
+    const existing = await tx.repProductStock.findUnique({
+      where: {
+        repId_productId: {
+          repId: vehicle.repId,
+          productId
+        }
+      }
+    });
+
+    if (direction === "deduct") {
+      if (!existing) continue;
+      await tx.repProductStock.update({
+        where: { id: existing.id },
+        data: { allocatedQuantity: Math.max(0, existing.allocatedQuantity - qty) }
+      });
+    } else if (existing) {
+      await tx.repProductStock.update({
+        where: { id: existing.id },
+        data: { allocatedQuantity: existing.allocatedQuantity + qty }
+      });
+    } else {
+      await tx.repProductStock.create({
+        data: {
+          repId: vehicle.repId,
+          productId,
+          allocatedQuantity: qty
+        }
+      });
+    }
   }
 }
 
@@ -1087,12 +1209,26 @@ export async function createInvoiceAction(formData: FormData) {
       });
     }
 
+    await adjustRepAllocatedStockForInvoice(
+      tx,
+      data.vehicleId,
+      data.items.map((item) => ({
+        productId: batchById.get(item.batchId)!.productId,
+        quantity: item.quantity,
+        freeQuantity: item.freeQuantity
+      })),
+      "deduct"
+    );
+
     return createdInvoice;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
   revalidatePath("/invoices");
   revalidatePath(`/shops/${data.shopId}`);
   revalidatePath("/operations/vehicle-stock");
+  revalidatePath("/sales-reps");
+  revalidatePath("/suppliers", "layout");
+  revalidatePath("/products");
   redirect(`/invoices/${invoice.id}`);
 }
 
@@ -1181,6 +1317,7 @@ export async function updateInvoiceAction(formData: FormData) {
       retainedItemIds.add(item.invoiceItemId);
     }
 
+    await adjustRepAllocatedStockForInvoice(tx, existing.vehicleId, existing.items, "restore");
     await tx.invoiceItem.deleteMany({ where: { invoiceId } });
 
     const batches = await tx.productBatch.findMany({
@@ -1271,12 +1408,26 @@ export async function updateInvoiceAction(formData: FormData) {
         }
       });
     }
+
+    await adjustRepAllocatedStockForInvoice(
+      tx,
+      data.vehicleId,
+      data.items.map((item) => ({
+        productId: batchById.get(item.batchId)!.productId,
+        quantity: item.quantity,
+        freeQuantity: item.freeQuantity
+      })),
+      "deduct"
+    );
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
   revalidatePath("/invoices");
   revalidatePath(`/invoices/${invoiceId}`);
   revalidatePath(`/shops/${data.shopId}`);
   revalidatePath("/operations/vehicle-stock");
+  revalidatePath("/sales-reps");
+  revalidatePath("/suppliers", "layout");
+  revalidatePath("/products");
   redirect(`/invoices/${invoiceId}`);
 }
 
@@ -1370,27 +1521,42 @@ export async function deleteVehicleReturnAction(formData: FormData) {
   revalidatePath("/operations/vehicle-stock");
   revalidatePath(`/operations/vehicle-stock?vehicleId=${vehicleReturn.vehicleId}`);
   revalidatePath("/stock");
+  revalidatePath("/sales-reps");
+  revalidatePath("/suppliers", "layout");
   redirect(redirectTo);
 }
 
 export async function deleteInvoiceAction(formData: FormData) {
   const invoiceId = String(formData.get("invoiceId"));
-  const invoice = await prisma.invoice.findUnique({
-    where: { id: invoiceId },
-    include: { payments: true, allocations: true }
+  const shopId = await prisma.$transaction(async (tx) => {
+    const invoice = await tx.invoice.findUnique({
+      where: { id: invoiceId },
+      include: {
+        payments: true,
+        allocations: true,
+        items: { select: { productId: true, quantity: true, freeQuantity: true } }
+      }
+    });
+    if (!invoice) throw new Error("Invoice not found");
+    if (invoice.payments.length > 0 || invoice.allocations.length > 0) throw new Error("Invoices with payments cannot be deleted");
+    if (invoice.invoiceType === "sale") {
+      await adjustRepAllocatedStockForInvoice(tx, invoice.vehicleId, invoice.items, "restore");
+    }
+    await tx.invoice.delete({ where: { id: invoiceId } });
+    return invoice.shopId;
   });
-  if (!invoice) throw new Error("Invoice not found");
-  if (invoice.payments.length > 0 || invoice.allocations.length > 0) throw new Error("Invoices with payments cannot be deleted");
-  await prisma.invoice.delete({ where: { id: invoiceId } });
   revalidatePath("/invoices");
   revalidatePath(`/invoices/${invoiceId}`);
   revalidatePath("/operations/vehicle-stock");
   revalidatePath("/stock");
+  revalidatePath("/sales-reps");
+  revalidatePath("/suppliers", "layout");
+  revalidatePath("/products");
   revalidatePath("/reports");
   revalidatePath("/reports/daily");
   revalidatePath("/reports/monthly");
-  revalidatePath(`/shops/${invoice.shopId}`);
-  redirect(`/shops/${invoice.shopId}`);
+  revalidatePath(`/shops/${shopId}`);
+  redirect(`/shops/${shopId}`);
 }
 
 export async function createPaymentAction(formData: FormData) {
