@@ -71,15 +71,15 @@ export function SupplierProductsView({
         let isMatchedToFilter = false;
 
         if (selectedRepFilter === "all") {
-          displayStock = p.stock;
+          displayStock = companyTotal;
           isMatchedToFilter = true;
         } else if (selectedRepFilter === "unassigned") {
           displayStock = unassignedWarehouseStock;
           isMatchedToFilter = displayStock > 0;
         } else {
-          // Specific rep selected
+          // Specific rep selected: show rep's total remaining stock (Warehouse + Vehicle)
           const allocation = p.repStocks?.find((rs) => rs.repId === selectedRepFilter);
-          displayStock = allocation ? getRepBalance(selectedRepFilter, p.id, allocation.allocatedQuantity) : 0;
+          displayStock = allocation ? allocation.allocatedQuantity : 0;
           isMatchedToFilter = Boolean(allocation && allocation.allocatedQuantity > 0);
         }
 
@@ -173,10 +173,10 @@ export function SupplierProductsView({
             <div>
               <h2 className="text-sm font-medium text-muted">
                 {selectedRepFilter === "all"
-                  ? "Total Warehouse Stock"
+                  ? "Total Stock"
                   : selectedRepFilter === "unassigned"
                   ? "Unassigned Stock in Hand"
-                  : `${activeRep?.name ?? "Rep"} Warehouse Stock`}
+                  : `${activeRep?.name ?? "Rep"} Total Stock`}
               </h2>
               <div className="mt-2 text-2xl font-semibold tabular text-ink">
                 {activeStockUnits.toLocaleString()} units
@@ -184,12 +184,12 @@ export function SupplierProductsView({
               <div className="mt-1 text-xs text-muted">
                 {selectedRepFilter === "all" ? (
                   <>
-                    In Vehicles: {totalInVehiclesUnits.toLocaleString()} | Company Total: {totalCompanyUnits.toLocaleString()}
+                    In Warehouse: {totalAllUnits.toLocaleString()} | In Vehicles: {totalInVehiclesUnits.toLocaleString()}
                   </>
                 ) : selectedRepFilter === "unassigned" ? (
                   <>Across {filteredProducts.length} products (out of {totalCompanyUnits.toLocaleString()} total)</>
                 ) : (
-                  <>Warehouse balance for {activeRep?.name} (out of {totalAllUnits.toLocaleString()} in warehouse)</>
+                  <>Warehouse + Vehicle for {activeRep?.name} (out of {totalCompanyUnits.toLocaleString()} total)</>
                 )}
               </div>
             </div>
@@ -356,7 +356,7 @@ export function SupplierProductsView({
             <UserCheck size={16} className="text-emerald-700" />
             <span>
               Showing products allocated to <strong>{activeRep.name}</strong>
-              {activeRep.phone ? ` (${activeRep.phone})` : ""} — Warehouse Stock:{" "}
+              {activeRep.phone ? ` (${activeRep.phone})` : ""} — Total Stock:{" "}
               <strong>{activeStockUnits.toLocaleString()} units</strong> (
               <strong>{money(activeStockCostValue)}</strong>)
             </span>
@@ -398,7 +398,7 @@ export function SupplierProductsView({
           isRepFilterView
             ? [
                 "Product",
-                "Rep Stock (Warehouse)",
+                "Rep Stock Breakdown",
                 "Measurement",
                 "Cost price",
                 "Stock",
@@ -406,7 +406,7 @@ export function SupplierProductsView({
               ]
             : [
                 "Product",
-                "Rep Stock (Warehouse)",
+                "Rep Total Stock",
                 "Measurement",
                 "Barcode",
                 "Cost price",
@@ -446,14 +446,12 @@ export function SupplierProductsView({
                       {activeAllocations.length > 0 ? (
                         activeAllocations.map((rs) => {
                           const rName = salesReps.find((r) => r.id === rs.repId)?.name ?? "Rep";
-                          const repInVeh = Math.max(0, repStockMetrics[rs.repId]?.[product.id]?.inVehicle ?? 0);
-                          const repWarehouseBal = Math.max(0, rs.allocatedQuantity - repInVeh);
                           return (
                             <span
                               key={rs.repId}
                               className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 border border-emerald-200"
                             >
-                              {rName}: {repWarehouseBal.toLocaleString()}
+                              {rName}: {rs.allocatedQuantity.toLocaleString()}
                             </span>
                           );
                         })
@@ -470,12 +468,9 @@ export function SupplierProductsView({
                       <span className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800 border border-emerald-200 w-fit">
                         {activeRep?.name}: {product.displayStock.toLocaleString()} units
                       </span>
-                      {(repStockMetrics[selectedRepFilter]?.[product.id]?.sold ?? 0) > 0 ||
-                      (repStockMetrics[selectedRepFilter]?.[product.id]?.inVehicle ?? 0) > 0 ? (
-                        <span className="text-[11px] text-muted">
-                          Assigned: {(product.repStocks?.find((rs) => rs.repId === selectedRepFilter)?.allocatedQuantity ?? 0).toLocaleString()} • Sold: {(repStockMetrics[selectedRepFilter]?.[product.id]?.sold ?? 0).toLocaleString()} • Vehicle: {Math.max(0, repStockMetrics[selectedRepFilter]?.[product.id]?.inVehicle ?? 0).toLocaleString()}
-                        </span>
-                      ) : null}
+                      <span className="text-[11px] text-muted">
+                        Warehouse: {getRepBalance(selectedRepFilter, product.id, product.displayStock).toLocaleString()} • Vehicle: {Math.max(0, repStockMetrics[selectedRepFilter]?.[product.id]?.inVehicle ?? 0).toLocaleString()} • Sold: {(repStockMetrics[selectedRepFilter]?.[product.id]?.sold ?? 0).toLocaleString()}
+                      </span>
                     </div>
                   )}
                 </td>
